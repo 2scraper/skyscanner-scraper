@@ -70,7 +70,8 @@ import proxy_meter
 import flight_parser as fp
 from captcha_solver import detect_from_html, solve_when_blocked
 from output_writer import EXIT_BAD_USAGE, EXIT_CRASH, Product, finish_run, finish_without_fetch, sku_key as _sku_key
-from proxy_pool import Proxy, ProxyPool, ProxyParseError, is_proxy_dead_error, load_proxies
+from proxy_pool import (Proxy, ProxyPool, ProxyParseError, browser_gone, is_proxy_dead_error, load_proxies,
+                        log_browser_closed)
 from fingerprint_client import fetch_fingerprint, refuse_if_cdp, user_agent_from
 from scraper_api_client import TwoCaptchaAuthError, TwoCaptchaClient, TwoCaptchaError
 
@@ -609,11 +610,19 @@ def scrape_search(
     merged: List[Product] = []
     stall = 0
     rounds = 0
+    browser_closed = False
 
     for round_num in range(args.max_scrolls + 1):
         rounds = round_num
         _drain_search_api_responses(driver, capture, pending_requests)
-        html = driver.page_source
+        try:
+            html = driver.page_source
+        except WebDriverException as exc:
+            if not browser_gone(exc):
+                raise
+            log_browser_closed(log, exc, len(merged))
+            browser_closed, scroll_error, rounds = True, True, round_num - 1  # this round never ran
+            break
         if detect_from_html(html, fp.BOT_CHALLENGE_MARKERS):
             if args.wait_for_human and _wait_for_human():
                 continue  # a fresh round on the cleared page; the budget is shared
@@ -668,7 +677,11 @@ def scrape_search(
         try:
             driver.execute_script("window.scrollBy(0, 4000);")
         except WebDriverException as exc:
-            log.warning("Scroll failed, stopping pagination early: %s", exc)
+            if browser_gone(exc):
+                log_browser_closed(log, exc, len(merged))
+                browser_closed = True
+            else:
+                log.warning("Scroll failed, stopping pagination early: %s", exc)
             scroll_error = True
             break
         time.sleep(args.scroll_delay)
@@ -677,12 +690,19 @@ def scrape_search(
         api_dump = _dump_path(args.out).replace("_debug.html", "_search_api_debug.json")
         Path(api_dump).write_text(json.dumps(capture.payloads[-1], ensure_ascii=False), encoding="utf-8")
 
-    if args.dump_html:
+    if args.dump_html and not browser_closed:
         Path(_dump_path(args.out)).write_text(driver.page_source, encoding="utf-8")
 
     # The last round's traffic is still in the performance log.
     _drain_search_api_responses(driver, capture, pending_requests)
-    driver.quit()
+    try:
+        driver.quit()
+    except WebDriverException:
+        if not browser_closed:
+            raise
+    # A browser that went away is a transport failure: exit 6 with the rows
+    # collected so far, exit 5 with none.
+    remote_api_error = remote_api_error or browser_closed
     if blocked and merged:
         # Detected ≠ blocking. A challenge marker (or an error
         # status) on a run that collected itineraries guarded nothing.

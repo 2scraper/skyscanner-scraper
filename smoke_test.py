@@ -2166,18 +2166,21 @@ def _meter_engine_args(mod, out, *extra):
                         "--stall-rounds", "9", *extra)
 
 
-def _drive_scrape_search(mod, args, pool, on_content=None):
+def _drive_scrape_search(mod, args, pool, on_content=None, html="<html><body>nothing</body></html>", out=None):
     """scrape_search on fakes: navigation succeeds, every page read calls
-    `on_content` (to spend bytes), the scroll loop runs. Returns
-    (navigations, scrolls, meter_installed)."""
+    `on_content` (to spend bytes) and serves `html`, the scroll loop runs.
+    Returns (navigations, scrolls, meter_installed); scrape_search's own
+    return value goes to out["ret"] when `out` is given."""
     from unittest import mock
     import asyncio
     name = mod.__name__
+    if out is None:
+        out = {}
 
     def content(*a, **k):
         if on_content:
             on_content()
-        return "<html><body>nothing</body></html>"
+        return html
 
     if name == "playwright_scraper":
         ctx = mock.MagicMock()
@@ -2194,7 +2197,7 @@ def _drive_scrape_search(mod, args, pool, on_content=None):
         browser = mock.MagicMock(contexts=[])
         browser.new_context = mock.AsyncMock(return_value=ctx)
         with mock.patch.object(mod.asyncio, "sleep", mock.AsyncMock()):
-            asyncio.run(mod.scrape_search(args=args, start_url=_SAVERS_URL, browser=browser,
+            out["ret"] = asyncio.run(mod.scrape_search(args=args, start_url=_SAVERS_URL, browser=browser,
                                           proxy_pool=pool, client=None, autosolve=False,
                                           user_agent=None, stats={}))
         installed = any(c[0][0] == "requestfinished" for c in ctx.on.call_args_list)
@@ -2217,7 +2220,7 @@ def _drive_scrape_search(mod, args, pool, on_content=None):
             return browser
         with mock.patch.object(mod, "_launch", fake_launch), \
                 mock.patch.object(mod.asyncio, "sleep", mock.AsyncMock()):
-            asyncio.run(mod.scrape_search(args=args, start_url=_SAVERS_URL, proxy_pool=pool,
+            out["ret"] = asyncio.run(mod.scrape_search(args=args, start_url=_SAVERS_URL, proxy_pool=pool,
                                           client=None, autosolve=False, user_agent=None, stats={}))
         scrolls = sum(1 for c in page.evaluate.await_args_list if "scrollBy" in str(c))
         installed = any(c[0][0] == "Network.enable" for c in cdp.send.await_args_list)
@@ -2228,7 +2231,7 @@ def _drive_scrape_search(mod, args, pool, on_content=None):
     driver.execute_script.return_value = 200
     with mock.patch.object(mod, "_build_driver", return_value=driver), \
             mock.patch.object(mod.time, "sleep"):
-        mod.scrape_search(args=args, start_url=_SAVERS_URL, proxy_pool=pool,
+        out["ret"] = mod.scrape_search(args=args, start_url=_SAVERS_URL, proxy_pool=pool,
                           client=None, user_agent=None, stats={})
     scrolls = sum(1 for c in driver.execute_script.call_args_list if "scrollBy" in str(c))
     counter = getattr(driver, "_proxy_meter_counter", None)
@@ -2258,6 +2261,97 @@ def _engine_run(mod, args, fake_search):
         except BaseException as exc:  # noqa: BLE001 — fail BY NAME
             rc = f"raised {type(exc).__name__}"
     return rc, cap.text()
+
+
+# What each driver raises once its browser is gone (class name and text
+# measured 2026-11-27 by killing a local Chromium under each driver).
+_GONE_SHAPES = {
+    "playwright_scraper": ("TargetClosedError", "Page.content: Target page, context or browser has been closed"),
+    "puppeteer_scraper": ("NetworkError", "Protocol Error (Runtime.callFunctionOn): Session closed. "
+                                          "Most likely the page has been closed."),
+    "selenium_scraper": ("InvalidSessionIdException", "Message: invalid session id"),
+}
+
+
+def _gone(mod):
+    name, message = _GONE_SHAPES[mod.__name__]
+    base = getattr(mod, "WebDriverException", Exception) if mod.__name__ == "selenium_scraper" else Exception
+    return type(name, (base,), {})(message)
+
+
+@check("each installed engine: a browser that closes mid-run keeps the itineraries collected before it (exit 6) or exits 5 with none — never a crash (exit 1) or an empty result (exit 4)")
+def _():
+    # Live, 2026-11-27: with Chromium killed under the run, Selenium's
+    # InvalidSessionIdException and pyppeteer's "Session closed" escaped the
+    # scroll loop's page read and the run ended as a crash (exit 1).
+    # Playwright read the same failure as a navigation race and reported a
+    # run with no rows as empty.
+    engines = _savers_engines()
+    if not engines:
+        print("  SKIP closed-browser driving: no engine driver installed here (engine-smoke runs it per driver)")
+        return
+    for mod in engines:
+        name = mod.__name__
+        for gone_on, want_rows, want_rc in ((2, 2, output_writer.EXIT_PARTIAL),
+                                            (1, 0, output_writer.EXIT_REMOTE_API_ERROR)):
+            reads = []
+
+            def on_content():
+                reads.append(1)
+                if len(reads) >= gone_on:
+                    raise _gone(mod)
+            got = {}
+            with tempfile.TemporaryDirectory() as td, _Captured():
+                args = _savers_args(mod, str(Path(td) / "o.json"), "--max-scrolls", "3",
+                                    "--scroll-delay", "0", "--stall-rounds", "9", "--max-results", "50")
+                try:
+                    _drive_scrape_search(mod, args, None, on_content=on_content, html=_SYNTHETIC_DOM_HTML, out=got)
+                except BaseException as exc:  # noqa: BLE001 — fail BY NAME
+                    raise AssertionError(f"{name}: a closed browser on read {gone_on} escaped scrape_search: "
+                                         f"{type(exc).__name__}") from None
+                merged, blocked, remote_api_error, rounds, scroll_error = got["ret"]
+                assert len(merged) == want_rows and remote_api_error and scroll_error and not blocked, (
+                    name, gone_on, len(merged), blocked, remote_api_error, scroll_error)
+                assert rounds == gone_on - 2, f"{name}: the round the browser closed in counted as done ({rounds})"
+                rc, _text = _engine_run(mod, args, lambda **kw: got["ret"])
+                assert rc == want_rc, f"{name}: closed on read {gone_on}: exit {rc}, want {want_rc}"
+                meta = Path(args.out + ".meta.json")
+                if want_rows:
+                    m = json.loads(meta.read_text())
+                    assert m["product_count"] == 2 and m["failed_pages"] == [gone_on], (name, m)
+                else:
+                    assert not Path(args.out).exists(), f"{name}: wrote output for a run that obtained nothing"
+
+
+@check("browser_gone: a closed browser, never a page that is navigating")
+def _():
+    for name, message in _GONE_SHAPES.values():
+        assert proxy_pool.browser_gone(type(name, (Exception,), {})(message)), name
+    assert proxy_pool.browser_gone(proxy_pool.BrowserClosed("the CDP connection dropped"))
+    for message in ("Page.content: Unable to retrieve content because the page is navigating and changing the content.",
+                    "Execution context was destroyed, most likely because of a navigation.",
+                    "Page.goto: net::ERR_CONNECTION_CLOSED at https://www.skyscanner.net/"):
+        assert not proxy_pool.browser_gone(Exception(message)), message
+
+
+@check("pyppeteer: a page read that never settles on a dropped CDP connection is a closed browser, not a hang")
+def _():
+    class _Conn:
+        _connected = False
+
+    class _Browser:
+        _connection = _Conn()
+
+    import asyncio
+    saved = puppeteer_scraper.READ_TIMEOUT_S
+    puppeteer_scraper.READ_TIMEOUT_S = 0.05
+    try:
+        asyncio.run(puppeteer_scraper._read(_Browser(), asyncio.sleep(60)))
+        raise AssertionError("a read that never settles returned")
+    except proxy_pool.BrowserClosed:
+        pass
+    finally:
+        puppeteer_scraper.READ_TIMEOUT_S = saved
 
 
 def test_proxy_meter_in_the_engines():

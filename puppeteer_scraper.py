@@ -64,12 +64,19 @@ import flight_parser as fp
 from captcha_solver import detect_from_html, solve_when_blocked
 from output_writer import EXIT_BAD_USAGE, EXIT_CRASH, Product, finish_run, finish_without_fetch, sku_key as _sku_key
 from fingerprint_client import fetch_fingerprint, refuse_if_cdp, user_agent_from
-from proxy_pool import Proxy, ProxyPool, ProxyParseError, is_proxy_dead_error, load_proxies, redact_credentials
+from proxy_pool import (BrowserClosed, Proxy, ProxyPool, ProxyParseError, browser_gone, is_proxy_dead_error,
+                        load_proxies, log_browser_closed, redact_credentials)
 from scraper_api_client import TwoCaptchaAuthError, TwoCaptchaClient, TwoCaptchaError
 
 ENGINE_NAME = "puppeteer"
 NAV_TIMEOUT_MS = 30_000
 READINESS_WAIT_S = 3.0
+# A page read is quick; past this the connection is checked. With the
+# browser killed between two calls, page.content() can never settle
+# (measured 2026-11-27).
+READ_TIMEOUT_S = 15.0
+# Closing what is left of a browser that died mid-run must not hang the run.
+CLOSE_TIMEOUT_S = 10.0
 
 log = logging.getLogger("puppeteer_scraper")
 
@@ -374,6 +381,18 @@ _STEALTH_INIT_SCRIPT = """
 """.strip()
 
 
+async def _read(browser, awaitable):
+    """One bounded call into the page. A call still pending after
+    READ_TIMEOUT_S on a dropped CDP connection is a closed browser."""
+    try:
+        return await asyncio.wait_for(awaitable, READ_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        connection = getattr(browser, "_connection", None)
+        if connection is not None and not getattr(connection, "_connected", True):
+            raise BrowserClosed("the CDP connection dropped") from None
+        raise
+
+
 async def scrape_search(
     *, args: argparse.Namespace, start_url: str,
     proxy_pool: Optional[ProxyPool], client: Optional[TwoCaptchaClient], autosolve: bool = False,
@@ -535,10 +554,18 @@ async def scrape_search(
     merged: List[Product] = []
     stall = 0
     rounds = 0
+    browser_closed = False
 
     for round_num in range(args.max_scrolls + 1):
         rounds = round_num
-        html = await page.content()
+        try:
+            html = await _read(browser, page.content())
+        except Exception as exc:  # noqa: BLE001 — only a closed browser is handled here
+            if not browser_gone(exc):
+                raise
+            log_browser_closed(log, exc, len(merged))
+            browser_closed, scroll_error, rounds = True, True, round_num - 1  # this round never ran
+            break
         if detect_from_html(html, fp.BOT_CHALLENGE_MARKERS):
             if args.wait_for_human and await _wait_for_human():
                 continue  # a fresh round on the cleared page; the budget is shared
@@ -590,9 +617,13 @@ async def scrape_search(
                         "collected so far.", len(merged))
             break
         try:
-            await page.evaluate("window.scrollBy(0, 4000);")
+            await _read(browser, page.evaluate("window.scrollBy(0, 4000);"))
         except Exception as exc:  # noqa: BLE001 — a scroll failure ends the loop, not the run
-            log.warning("Scroll failed, stopping pagination early: %s", exc)
+            if browser_gone(exc):
+                log_browser_closed(log, exc, len(merged))
+                browser_closed = True
+            else:
+                log.warning("Scroll failed, stopping pagination early: %s", exc)
             scroll_error = True
             break
         await asyncio.sleep(args.scroll_delay)
@@ -601,10 +632,19 @@ async def scrape_search(
         api_dump = _dump_path(args.out).replace("_debug.html", "_search_api_debug.json")
         Path(api_dump).write_text(json.dumps(capture.payloads[-1], ensure_ascii=False), encoding="utf-8")
 
-    if args.dump_html:
+    if args.dump_html and not browser_closed:
         Path(_dump_path(args.out)).write_text(await page.content(), encoding="utf-8")
 
-    await browser.close()
+    if browser_closed:
+        try:
+            await asyncio.wait_for(browser.close(), CLOSE_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 — nothing left to close once the browser is gone
+            pass
+    else:
+        await browser.close()
+    # A browser that went away is a transport failure: exit 6 with the rows
+    # collected so far, exit 5 with none.
+    remote_api_error = remote_api_error or browser_closed
     if blocked and merged:
         # Detected ≠ blocking. A challenge marker (or an error
         # status) on a run that collected itineraries guarded nothing.
