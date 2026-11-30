@@ -2325,8 +2325,9 @@ def _():
 
 @check("browser_gone: a closed browser, never a page that is navigating")
 def _():
-    for name, message in _GONE_SHAPES.values():
-        assert proxy_pool.browser_gone(type(name, (Exception,), {})(message)), name
+    # + pyppeteer, when the browser dies with the read already in flight (2026-11-30)
+    for name, message in list(_GONE_SHAPES.values()) + [("NetworkError", "Protocol error Runtime.callFunctionOn: Target closed.")]:
+        assert proxy_pool.browser_gone(type(name, (Exception,), {})(message)), message
     assert proxy_pool.browser_gone(proxy_pool.BrowserClosed("the CDP connection dropped"))
     for message in ("Page.content: Unable to retrieve content because the page is navigating and changing the content.",
                     "Execution context was destroyed, most likely because of a navigation.",
