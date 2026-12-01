@@ -59,7 +59,8 @@ import flight_parser as fp
 from captcha_solver import detect_from_html, solve_when_blocked
 from fingerprint_client import fetch_fingerprint, refuse_if_cdp, user_agent_from
 from output_writer import EXIT_BAD_USAGE, EXIT_CRASH, Product, finish_run, finish_without_fetch, merge_pages, sku_key as _sku_key
-from proxy_pool import Proxy, ProxyPool, ProxyParseError, is_proxy_dead_error, load_proxies, redact_credentials
+from proxy_pool import (Proxy, ProxyPool, ProxyParseError, browser_gone, is_proxy_dead_error, load_proxies,
+                        log_browser_closed, redact_credentials)
 from scraper_api_client import TwoCaptchaAuthError, TwoCaptchaClient, TwoCaptchaError
 
 ENGINE_NAME = "playwright"
@@ -533,6 +534,7 @@ async def scrape_search(
     merged: List[Product] = []
     stall = 0
     rounds = 0
+    browser_closed = False
 
     for round_num in range(args.max_scrolls + 1):
         rounds = round_num
@@ -548,12 +550,22 @@ async def scrape_search(
             # page to do. One short wait-and-retry, then degrade this round
             # instead of taking the whole run down with it (a bad
             # round must never discard already-collected siblings).
+            # A browser that is gone (TargetClosedError) is not that race:
+            # no retry, and it is a transport failure, not an empty page.
+            if browser_gone(exc):
+                log_browser_closed(log, exc, len(merged))
+                browser_closed, scroll_error, rounds = True, True, round_num - 1  # this round never ran
+                break
             log.warning("page.content() failed mid-navigation (%s) — waiting briefly and retrying once.", exc)
             await asyncio.sleep(1.0)
             try:
                 html = await page.content()
             except Exception as exc2:  # noqa: BLE001
-                log.warning("page.content() failed again (%s) — ending this round's collection here, not crashing the run.", exc2)
+                if browser_gone(exc2):
+                    log_browser_closed(log, exc2, len(merged))
+                    browser_closed, rounds = True, round_num - 1  # this round never ran
+                else:
+                    log.warning("page.content() failed again (%s) — ending this round's collection here, not crashing the run.", exc2)
                 scroll_error = True
                 break
         if detect_from_html(html, fp.BOT_CHALLENGE_MARKERS):
@@ -617,7 +629,11 @@ async def scrape_search(
         try:
             await page.mouse.wheel(0, 4000)
         except Exception as exc:  # noqa: BLE001 — a scroll failure ends the loop, not the run
-            log.warning("Scroll failed, stopping pagination early: %s", exc)
+            if browser_gone(exc):
+                log_browser_closed(log, exc, len(merged))
+                browser_closed = True
+            else:
+                log.warning("Scroll failed, stopping pagination early: %s", exc)
             scroll_error = True
             break
         await asyncio.sleep(args.scroll_delay)
@@ -626,7 +642,7 @@ async def scrape_search(
         api_dump = _dump_path(args.out).replace("_debug.html", "_search_api_debug.json")
         Path(api_dump).write_text(json.dumps(capture.payloads[-1], ensure_ascii=False), encoding="utf-8")
 
-    if args.dump_html:
+    if args.dump_html and not browser_closed:
         try:
             final_html = await page.content()
         except Exception as exc:  # noqa: BLE001 — same navigation race as
@@ -637,7 +653,14 @@ async def scrape_search(
         if final_html is not None:
             Path(_dump_path(args.out)).write_text(final_html, encoding="utf-8")
 
-    await (page.close() if reuse_profile else context.close())
+    try:
+        await (page.close() if reuse_profile else context.close())
+    except Exception:  # noqa: BLE001 — nothing left to close once the browser is gone
+        if not browser_closed:
+            raise
+    # A browser that went away is a transport failure: exit 6 with the rows
+    # collected so far, exit 5 with none.
+    remote_api_error = remote_api_error or browser_closed
     if blocked and merged:
         # Detected ≠ blocking. A challenge marker (or an error
         # status) on a run that collected itineraries guarded nothing.
