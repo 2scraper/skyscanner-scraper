@@ -561,6 +561,7 @@ def _():
     assert p3.login is None
 
     assert "s3cr3t" not in p1.masked()
+    assert "alice" not in p1.masked()  # the login is hidden too
     assert "s3cr3t" not in p1.server_only()
     assert "hunter2" not in p2.server_only()
     assert "***" in p1.masked()
