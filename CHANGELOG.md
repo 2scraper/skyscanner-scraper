@@ -74,6 +74,7 @@ rather than being a silent violation of that.
 
 ### Fixed
 
+- **A proxy's login is no longer printed in logs.** `ProxyEntry.masked()` showed a proxy as `login=***@host:port`, hiding the password but not the login, which for a 2Captcha proxy names the account. Logs that print the proxy in use, the canary's included, now show `***:***@host:port`. Seen 2026-12-02 in this family's public canary logs.
 - A browser that closes mid-run no longer crashes the run or throws away the itineraries already collected.
   > Behaviour change: such a run now exits **6** (partial, the itineraries collected before it written, the scroll round it died in listed in `failed_pages`) or **5** (none collected yet) instead of **1** (crash), or, for Playwright with nothing collected, **4** (a route with no flights).
 
