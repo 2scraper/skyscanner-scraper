@@ -46,7 +46,7 @@ cd skyscanner-scraper
 pip install -r requirements-playwright.txt && playwright install chromium
 cp .env.example .env   # optional — not required for a normal local-first run
 
-python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-10-15 --format json --out sky_results.json
+python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 --format json --out sky_results.json
 ```
 
 Full setup, CLI reference, and configuration details in the [repository README](https://github.com/2scraper/skyscanner-scraper#readme).

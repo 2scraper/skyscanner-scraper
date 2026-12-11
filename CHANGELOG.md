@@ -9,6 +9,14 @@ rather than being a silent violation of that.
 
 ## [Unreleased]
 
+- Docs: README gains "Requirements and access" and "Verification" sections.
+  Re-checked 2026-12-07 (weekly canary) and 2026-12-11 (a free run from a
+  datacentre address): no automated route returned results — no proxy, a
+  residential proxy and the 2Captcha Scraping Browser API were all served a
+  challenge page; the served runs from 2026-09-29 are marked as not
+  re-measured since. Usage, `--help`, landing-page and `routes.example.csv`
+  examples now use 2027 dates instead of dates already past.
+
 > **Behaviour change.** A browser run (any engine) that collected no
 > itineraries and never received an answer from the search API now exits
 > **5** (`status: failed`, `stop_reason: search_api_not_received`) instead

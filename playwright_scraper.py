@@ -19,9 +19,9 @@ power options for exactly the same reasons stockx-scraper offers them,
 not because local-first is known to fail here.
 
 Example:
-    python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-09-15 \\
-        --return-date 2026-09-22 --format json --out results.json
-    python3 playwright_scraper.py --url "https://www.skyscanner.com/transport/flights/lhr/jfk/260915/" --max-results 20
+    python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 \\
+        --return-date 2027-03-22 --format json --out results.json
+    python3 playwright_scraper.py --url "https://www.skyscanner.com/transport/flights/lhr/jfk/270315/" --max-results 20
 
 Pagination model differs from stockx-scraper: skyscanner.com's search
 results lazy-load on scroll rather than exposing numbered pages (see

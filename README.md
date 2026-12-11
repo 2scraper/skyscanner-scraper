@@ -20,7 +20,10 @@ scrapers.
 ## Read this before trusting a run
 
 What is measured, as of 2026-09-29. The dated investigation that got here
-(2026-09-17 → 2026-09-29) is in `CHANGELOG.md`.
+(2026-09-17 → 2026-09-29) is in `CHANGELOG.md`. **Re-checked 2026-12-07 and
+2026-12-11: no automated route returned results** — see
+[Requirements and access](#requirements-and-access) and
+[Verification](#verification).
 
 - **Where the data comes from.** A search page's initial HTML carries no
   flights. The page fetches them from the `web-unified-search` XHR and
@@ -30,7 +33,7 @@ What is measured, as of 2026-09-29. The dated investigation that got here
   hand in Chrome (LHR→JFK, 373 itineraries; a trimmed copy is in
   `fixtures/`). The `__NEXT_DATA__` and DOM paths are unverified fallbacks
   (`# TODO: verify live` in `flight_parser.py`).
-- **What works live.** Playwright over your own local Chrome
+- **What worked live on 2026-09-29** (not re-measured since). Playwright over your own local Chrome
   (`--cdp-endpoint http://127.0.0.1:9222`) with `--wait-for-human`. A
   person held PerimeterX's "Press & Hold" once (~10 s); runs in that same
   Chrome profile over the next ~2.5 hours were not challenged and returned
@@ -74,6 +77,19 @@ consistent device identity. On this site, measured 2026-09-29, none of them
 got past PerimeterX on its own; what returned real results was your own
 local Chrome plus a person clearing the challenge once (see above).
 
+## Requirements and access
+
+| | |
+|---|---|
+| Runtime | Python 3.9+ (CI runs 3.9 and 3.12); Playwright is the primary engine, Selenium or pyppeteer as alternatives, one per virtualenv |
+| Coverage | skyscanner.com flight searches by origin, destination and dates, one-way or round trip: one row per itinerary with price, airline, times, duration and stops, read from the site's own search XHR. See [Output contract](#output-contract) |
+| Required for the documented scenario | **No route is verified as working today.** On 2026-12-07 and 2026-12-11 every automated route was refused: a datacentre address with no proxy, a 2Captcha residential proxy, and the 2Captcha Scraping Browser API. The last real results (2026-09-29) came from a person's own local Chrome with the challenge cleared once by hand (`--wait-for-human`); that path has not been re-measured since. It needs no 2Captcha key |
+| Optional: 2Captcha Scraping Browser API | `--cdp-endpoint`. Served a challenge page on every measured run, 2026-09-20 to 2026-12-07; on 2026-12-07 the remote browser also closed mid-run on the retry |
+| Optional: residential proxies | `--proxy` / `SKYSCANNER_PROXY`. A 2Captcha residential exit was served a challenge page on every weekly canary from 2026-10-16 to 2026-12-07 |
+| Optional: Scraper API | `--scraper-api` gets HTML only, which carries no flights (2026-09) |
+| Optional: captcha solving, fingerprint | This repository does not implement a solve for the challenge this site serves, so no solve is bought. `--fingerprint` was challenged too (2026-09) |
+| Measured | Free run on 2026-12-11 and weekly canary on 2026-12-07, both at `8c25017`; the served runs are from 2026-09-29 (commit not recorded). See [Verification](#verification) |
+
 ## Install
 
 Pick one engine (installing more than one into the same environment is not
@@ -94,21 +110,24 @@ shows what was picked up without ever printing a secret.
 
 ## Usage
 
+Dates are `YYYY-MM-DD`; use a future date. The CLI does not check that the
+date is in the future, so a past date goes to the site as typed.
+
 ```bash
 # a one-way search
-python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-10-15 \
+python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 \
   --format json --out sky_results.json
 
 # round-trip, with filters
 python3 playwright_scraper.py --origin LHR --destination JFK \
-  --depart-date 2026-10-15 --return-date 2026-10-22 \
+  --depart-date 2027-03-15 --return-date 2027-03-22 \
   --adults 2 --currency EUR --cabin-class business --stops direct --sort cheapest
 
 # a full search URL directly (escape hatch — bypasses --origin/--destination/date-building)
-python3 playwright_scraper.py --url "https://www.skyscanner.com/transport/flights/lhr/jfk/261015/"
+python3 playwright_scraper.py --url "https://www.skyscanner.com/transport/flights/lhr/jfk/270315/"
 
 # with 2Captcha's Scraping Browser API (opt-in — see "Local-first" above)
-python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-10-15 \
+python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 \
   --cdp-endpoint "$SKYSCANNER_CDP_ENDPOINT"
 ```
 
@@ -149,14 +168,14 @@ session:
 
 ```bash
 # a visible local browser (forced --headful); hold the button when asked
-python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-11-15 \
+python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 \
   --wait-for-human 120
 
 # or your everyday Chrome, started with a debugging port — best odds, since
 # it is your real fingerprint, IP and cookies
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
   --remote-debugging-port=9222 --user-data-dir="$HOME/.chrome-skyscanner"
-python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-11-15 \
+python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 \
   --cdp-endpoint http://127.0.0.1:9222 --wait-for-human 120
 ```
 
@@ -502,6 +521,18 @@ with `--scraper-api`.
   skyscanner.com's own domain**, deliberately — the booking partner a
   result's deep link points to is out of scope for this tool.
 
+## Verification
+
+| Date, commit | Check | Conditions | Result |
+|---|---|---|---|
+| 2026-12-11, `8c25017` | `playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-01-21` | one datacentre address, no proxy, no `.env` | a challenge page ("Are you a person", 8 KB), classified as blocked, exit 3, nothing written |
+| 2026-12-11, `8c25017` | Offline suite | `python3 smoke_test.py`, Playwright environment | 151/151 passed; Selenium and pyppeteer skipped (not installed there; CI runs each in its own job) |
+| 2026-12-07, `8c25017` | [Canary](https://github.com/2scraper/skyscanner-scraper/actions/workflows/canary.yml), Scraping Browser API job | GitHub runner, `SKYSCANNER_CDP_ENDPOINT` | challenge page on the first attempt; the remote browser closed mid-run on the retry; exit 5 (content not obtained) |
+| 2026-12-07, `8c25017` | Canary, local Chromium job | GitHub runner, a 2Captcha residential exit in `SKYSCANNER_PROXY` | challenge page, exit 3 |
+| 2026-10-16 to 2026-12-07 | Canary, every run | as above | no live run has passed. The proxy job ran live from 2026-10-16 and the Scraping Browser API job from 2026-11-05, and both failed every time; earlier failures were a missing secret. The green runs up to 2026-10-15 were skips without secrets and say nothing about the site |
+| 2026-09-29, commit not recorded | Manual live runs | own local Chrome over `--cdp-endpoint http://127.0.0.1:9222`, a person cleared the challenge once (`--wait-for-human`) | 385–389 itineraries LHR→JFK; 1690 across three routes via `batch_scraper.py`. Not re-measured since |
+| 2026-09-17 to 2026-09-29 | Automated attempts | local Chromium (plain and `--fingerprint`), Scraping Browser API, `--cookies-file`, `--scraper-api` | all challenged; `--scraper-api` returned pages without flights |
+
 ## Canary
 
 `.github/workflows/canary.yml` runs one real LHR→JFK search weekly (Mondays) and
@@ -514,9 +545,12 @@ job needs a secret: `SKYSCANNER_PROXY` (a residential proxy) or
 secret a job FAILS with an error naming the secret — a red canary badge
 here may mean "not configured", and the log says which.
 
-With both secrets set (measured 2026-11-05), both jobs reached the site and
-were challenged by PerimeterX, so they exit 3 and the badge is red because
-the run was **blocked**, not because the parser broke. A failing job's
+With both secrets set, both jobs reached the site and were served a
+challenge page (2026-11-05: both exit 3; 2026-12-07: the proxy job exit 3,
+the Scraping Browser API job exit 5 after the remote browser closed mid-run
+on its retry). The badge is red because the run was **blocked**, not
+because the parser broke; no live canary run has passed yet (see
+[Verification](#verification)). A failing job's
 error line names the exit code and, for the proxy job, the `stop_reason`
 from `<out>.latest_attempt.meta.json` (`blocked`, `proxy_auth_failed`, …);
 the challenge page itself is uploaded as `*_debug.html`. The job turns
