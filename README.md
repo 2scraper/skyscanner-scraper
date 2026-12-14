@@ -83,12 +83,12 @@ local Chrome plus a person clearing the challenge once (see above).
 |---|---|
 | Runtime | Python 3.9+ (CI runs 3.9 and 3.12); Playwright is the primary engine, Selenium or pyppeteer as alternatives, one per virtualenv |
 | Coverage | skyscanner.com flight searches by origin, destination and dates, one-way or round trip: one row per itinerary with price, airline, times, duration and stops, read from the site's own search XHR. See [Output contract](#output-contract) |
-| Required for the documented scenario | **No route is verified as working today.** On 2026-12-07 and 2026-12-11 every automated route was refused: a datacentre address with no proxy, a 2Captcha residential proxy, and the 2Captcha Scraping Browser API. The last real results (2026-09-29) came from a person's own local Chrome with the challenge cleared once by hand (`--wait-for-human`); that path has not been re-measured since. It needs no 2Captcha key |
-| Optional: 2Captcha Scraping Browser API | `--cdp-endpoint`. Served a challenge page on every measured run, 2026-09-20 to 2026-12-07; on 2026-12-07 the remote browser also closed mid-run on the retry |
+| Required for the documented scenario | **No working path for flight data as of 2026-12-13.** A datacentre address with no proxy (2026-12-11) and a 2Captcha residential proxy (2026-12-07) were served a challenge page. On 2026-12-13 the 2Captcha Scraping Browser API with a US exit was served the real results page (no challenge), but the scraper recognised no itineraries on it (exit 5), so no rows came back; whether that is the page's timing or a parser change is not yet known. The last real results (2026-09-29) came from a person's own local Chrome with the challenge cleared once by hand (`--wait-for-human`); that path has not been re-measured since. It needs no 2Captcha key |
+| Optional: 2Captcha Scraping Browser API | `--cdp-endpoint`. Served a challenge page on every measured run, 2026-09-20 to 2026-12-07 (on 2026-12-07 the remote browser also closed mid-run on the retry). On 2026-12-13 a US session was served the results page itself; no itineraries were parsed from it |
 | Optional: residential proxies | `--proxy` / `SKYSCANNER_PROXY`. A 2Captcha residential exit was served a challenge page on every weekly canary from 2026-10-16 to 2026-12-07 |
 | Optional: Scraper API | `--scraper-api` gets HTML only, which carries no flights (2026-09) |
 | Optional: captcha solving, fingerprint | This repository does not implement a solve for the challenge this site serves, so no solve is bought. `--fingerprint` was challenged too (2026-09) |
-| Measured | Free run on 2026-12-11 and weekly canary on 2026-12-07, both at `8c25017`; the served runs are from 2026-09-29 (commit not recorded). See [Verification](#verification) |
+| Measured | Scraping Browser API on 2026-12-13 at `20ddb88`; free run on 2026-12-11 and weekly canary on 2026-12-07, both at `8c25017`; the served runs are from 2026-09-29 (commit not recorded). See [Verification](#verification) |
 
 ## Install
 
@@ -525,6 +525,7 @@ with `--scraper-api`.
 
 | Date, commit | Check | Conditions | Result |
 |---|---|---|---|
+| 2026-12-13, `20ddb88` | `playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-01-21 --max-results 20 --cdp-block-retries 0` through the 2Captcha Scraping Browser API | GitHub runner, `SKYSCANNER_CDP_ENDPOINT` with a US exit, one profile, one session | the results page was served: 250 KB, title "Cheap flights from London to New York on Skyscanner", no challenge on it. No itineraries recognised, exit 5, nothing written. A first attempt minutes earlier ended the same way |
 | 2026-12-11, `8c25017` | `playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-01-21` | one datacentre address, no proxy, no `.env` | a challenge page ("Are you a person", 8 KB), classified as blocked, exit 3, nothing written |
 | 2026-12-11, `8c25017` | Offline suite | `python3 smoke_test.py`, Playwright environment | 151/151 passed; Selenium and pyppeteer skipped (not installed there; CI runs each in its own job) |
 | 2026-12-07, `8c25017` | [Canary](https://github.com/2scraper/skyscanner-scraper/actions/workflows/canary.yml), Scraping Browser API job | GitHub runner, `SKYSCANNER_CDP_ENDPOINT` | challenge page on the first attempt; the remote browser closed mid-run on the retry; exit 5 (content not obtained) |

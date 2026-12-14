@@ -16,6 +16,7 @@ rather than being a silent violation of that.
   challenge page; the served runs from 2026-09-29 are marked as not
   re-measured since. Usage, `--help`, landing-page and `routes.example.csv`
   examples now use 2027 dates instead of dates already past.
+- Docs: the 2Captcha Scraping Browser API was re-measured on 2026-12-13 with a US exit: the results page was served without a challenge, but no itineraries were recognised on it (exit 5). The README says there is no working path for flight data as of that date.
 
 > **Behaviour change.** A browser run (any engine) that collected no
 > itineraries and never received an answer from the search API now exits
