@@ -454,7 +454,10 @@ async def scrape_search(
     async def _on_response(response) -> None:
         # The flight list arrives over this XHR, not in the HTML (see
         # flight_parser.SearchApiCapture).
-        if response.status != 200 or not fp.is_search_api_url(response.url):
+        if not fp.is_search_api_url(response.url):
+            return
+        if response.status != 200:
+            capture.note_status(response.status)
             return
         try:
             if capture.add(await response.text()):
@@ -566,6 +569,10 @@ async def scrape_search(
             log_browser_closed(log, exc, len(merged))
             browser_closed, scroll_error, rounds = True, True, round_num - 1  # this round never ran
             break
+        if capture.refused and not merged and not blocked:
+            log.warning("The site refused the search call itself (HTTP %s from its search API) — "
+                        "blocked, not an empty search and not a parser problem.", capture.refusals[-1])
+            blocked = True
         if detect_from_html(html, fp.BOT_CHALLENGE_MARKERS):
             if args.wait_for_human and await _wait_for_human():
                 continue  # a fresh round on the cleared page; the budget is shared

@@ -2167,11 +2167,18 @@ def _meter_engine_args(mod, out, *extra):
                         "--stall-rounds", "9", *extra)
 
 
-def _drive_scrape_search(mod, args, pool, on_content=None, html="<html><body>nothing</body></html>", out=None):
+_SEARCH_API_URL = "https://www.skyscanner.com/g/radar/api/v2/web-unified-search/"
+
+
+def _drive_scrape_search(mod, args, pool, on_content=None, html="<html><body>nothing</body></html>", out=None,
+                         search_api_status=None):
     """scrape_search on fakes: navigation succeeds, every page read calls
     `on_content` (to spend bytes) and serves `html`, the scroll loop runs.
     Returns (navigations, scrolls, meter_installed); scrape_search's own
-    return value goes to out["ret"] when `out` is given."""
+    return value goes to out["ret"] when `out` is given. With
+    `search_api_status`, the navigation is followed by one search-API response
+    with that status and no usable body, delivered the way each engine
+    receives it (a `response` event, or a performance-log entry)."""
     from unittest import mock
     import asyncio
     name = mod.__name__
@@ -2190,6 +2197,8 @@ def _drive_scrape_search(mod, args, pool, on_content=None, html="<html><body>not
         page = mock.MagicMock()
         response = mock.MagicMock(status=200)
         page.goto = mock.AsyncMock(return_value=response)
+        if search_api_status is not None:
+            _deliver_search_api_response(page, search_api_status, response)
         page.content = mock.AsyncMock(side_effect=content)
         page.mouse.wheel = mock.AsyncMock()
         for attr in ("close", "wait_for_timeout", "evaluate"):
@@ -2209,6 +2218,8 @@ def _drive_scrape_search(mod, args, pool, on_content=None, html="<html><body>not
         page = mock.MagicMock()
         page.target.createCDPSession = mock.AsyncMock(return_value=cdp)
         page.goto = mock.AsyncMock(return_value=mock.MagicMock(status=200))
+        if search_api_status is not None:
+            _deliver_search_api_response(page, search_api_status, mock.MagicMock(status=200))
         page.content = mock.AsyncMock(side_effect=content)
         for attr in ("evaluateOnNewDocument", "setUserAgent", "authenticate", "setCookie",
                      "close", "evaluate", "setViewport"):
@@ -2228,6 +2239,11 @@ def _drive_scrape_search(mod, args, pool, on_content=None, html="<html><body>not
         return page.goto.await_count, scrolls, installed
     driver = mock.MagicMock()
     driver.get_log.return_value = []
+    if search_api_status is not None:
+        entry = {"message": json.dumps({"message": {"method": "Network.responseReceived", "params": {
+            "requestId": "s1", "response": {"status": search_api_status, "url": _SEARCH_API_URL}}}})}
+        batches = [[entry]]
+        driver.get_log.side_effect = lambda kind: batches.pop(0) if batches else []
     type(driver).page_source = mock.PropertyMock(side_effect=content)
     driver.execute_script.return_value = 200
     with mock.patch.object(mod, "_build_driver", return_value=driver), \
@@ -2238,6 +2254,25 @@ def _drive_scrape_search(mod, args, pool, on_content=None, html="<html><body>not
     counter = getattr(driver, "_proxy_meter_counter", None)
     import proxy_meter
     return driver.get.call_count, scrolls, isinstance(counter, proxy_meter.CdpCounter)
+
+
+def _deliver_search_api_response(page, status, nav_response):
+    """Make page.goto fire the engine's own `response` handler once with a
+    search-API response of `status`, as the browser does after a page load."""
+    from unittest import mock
+    import inspect
+    handlers = []
+    page.on = mock.MagicMock(side_effect=lambda event, fn: handlers.append(fn) if event == "response" else None)
+
+    async def goto(*a, **k):
+        resp = mock.MagicMock(status=status, url=_SEARCH_API_URL)
+        resp.text = mock.AsyncMock(side_effect=RuntimeError("no body: the page navigated away"))
+        for fn in handlers:
+            got = fn(resp)
+            if inspect.isawaitable(got):
+                await got
+        return nav_response
+    page.goto = mock.AsyncMock(side_effect=goto)
 
 
 def _engine_run(mod, args, fake_search):
@@ -2262,6 +2297,44 @@ def _engine_run(mod, args, fake_search):
         except BaseException as exc:  # noqa: BLE001 — fail BY NAME
             rc = f"raised {type(exc).__name__}"
     return rc, cap.text()
+
+
+@check("SearchApiCapture: a 401/403/429 from the search API is a refusal until a payload arrives; other statuses are not")
+def _():
+    cap = fp.SearchApiCapture()
+    cap.note_status(500); cap.note_status(None)
+    assert not cap.refused and cap.refusals == []
+    cap.note_status(403)
+    assert cap.refused and cap.refusals == [403]
+    cap.add(_real_fixture())
+    assert not cap.refused, "a search that answered with itineraries is not refused"
+
+
+@check("each installed engine: a 403 from the search API is blocked (exit 3), not 'no itineraries recognised' (exit 5)")
+def _():
+    # Live, 2026-12-13/14, Scraping Browser API with a US exit: the search
+    # page's HTML was served, `web-unified-search` answered 403, and the page
+    # then moved to the challenge page. The run reported exit 5 and blamed the
+    # selectors.
+    engines = _savers_engines()
+    if not engines:
+        print("  SKIP search-API refusal driving: no engine driver installed here (engine-smoke runs it per driver)")
+        return
+    for mod in engines:
+        name = mod.__name__
+        for status, want_blocked in ((403, True), (429, True), (500, False)):
+            got = {}
+            with tempfile.TemporaryDirectory() as td, _Captured():
+                args = _savers_args(mod, str(Path(td) / "o.json"), "--max-scrolls", "2",
+                                    "--scroll-delay", "0", "--stall-rounds", "9", "--max-results", "50")
+                _drive_scrape_search(mod, args, None, out=got, search_api_status=status)
+                merged, blocked, remote_api_error, rounds, scroll_error = got["ret"]
+                assert not merged, (name, status, len(merged))
+                assert blocked is want_blocked, f"{name}: search API {status}: blocked={blocked}, want {want_blocked}"
+                if want_blocked:
+                    rc, _text = _engine_run(mod, args, lambda **kw: got["ret"])
+                    assert rc == output_writer.EXIT_BLOCKED, f"{name}: search API {status}: exit {rc}, want 3"
+                    assert not Path(args.out).exists(), f"{name}: wrote output for a refused search"
 
 
 # What each driver raises once its browser is gone (class name and text

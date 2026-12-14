@@ -471,8 +471,11 @@ def _drain_search_api_responses(driver, capture: "fp.SearchApiCapture", pending:
         method, params = msg.get("method"), msg.get("params") or {}
         if method == "Network.responseReceived":
             response = params.get("response") or {}
-            if response.get("status") == 200 and fp.is_search_api_url(response.get("url")):
-                pending.add(params.get("requestId"))
+            if fp.is_search_api_url(response.get("url")):
+                if response.get("status") == 200:
+                    pending.add(params.get("requestId"))
+                else:
+                    capture.note_status(response.get("status"))
         elif method == "Network.loadingFinished" and params.get("requestId") in pending:
             pending.discard(params["requestId"])
             try:
@@ -623,6 +626,10 @@ def scrape_search(
             log_browser_closed(log, exc, len(merged))
             browser_closed, scroll_error, rounds = True, True, round_num - 1  # this round never ran
             break
+        if capture.refused and not merged and not blocked:
+            log.warning("The site refused the search call itself (HTTP %s from its search API) — "
+                        "blocked, not an empty search and not a parser problem.", capture.refusals[-1])
+            blocked = True
         if detect_from_html(html, fp.BOT_CHALLENGE_MARKERS):
             if args.wait_for_human and _wait_for_human():
                 continue  # a fresh round on the cleared page; the budget is shared
