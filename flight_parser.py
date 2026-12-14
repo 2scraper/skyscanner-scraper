@@ -392,6 +392,15 @@ def is_search_api_url(url: str) -> bool:
     return any(m in (url or "") for m in SEARCH_API_URL_MARKERS)
 
 
+# A refusal of the search call itself. Measured 2026-12-13/14 through the
+# Scraping Browser API (US exit): the search page's HTML was served (HTTP 200,
+# ~250 KB, no challenge on it yet), the `web-unified-search` POST answered
+# 403, and about a second later the page moved to the site's challenge page.
+# Without this, a snapshot taken before that move read as "a served page with
+# no itineraries" (exit 5) rather than as blocked (exit 3).
+SEARCH_API_REFUSAL_STATUSES = (401, 403, 429)
+
+
 class SearchApiCapture:
     """Engine-agnostic store of captured search-API payloads."""
 
@@ -402,6 +411,19 @@ class SearchApiCapture:
         # empty search answers without an itinerary list, and only a count
         # of zero here says the search never answered at all.
         self.answered = 0
+        # HTTP statuses of search-API responses that refused the search.
+        self.refusals: List[int] = []
+
+    def note_status(self, status: Optional[int]) -> None:
+        """Record a search-API response that is not a 200 (engines call this
+        before reading a body, which a refused call may not have)."""
+        if status in SEARCH_API_REFUSAL_STATUSES:
+            self.refusals.append(int(status))
+
+    @property
+    def refused(self) -> bool:
+        """The search call was refused and never answered with a payload."""
+        return bool(self.refusals) and not self.payloads
 
     def add(self, body: Any) -> bool:
         """Accept a decoded JSON object or its raw text; ignore anything that
