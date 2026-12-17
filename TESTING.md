@@ -1,21 +1,12 @@
 # Testing with real credentials and the live site
 
-> **Update, 2026-09-29.** The paragraph below predates the live runs. Since
-> then the `web-unified-search` XHR parser has been verified against real
-> responses captured in a local Chrome (see README "Read this before
-> trusting a run" and `captures/`). The `__NEXT_DATA__` and DOM fallbacks
-> are still unverified guesses.
-
-Everything in this repo's own CHANGELOG/README was verified offline
-(`smoke_test.py`, SYNTHETIC fixture replay — see that file's module
-docstring) or against 2Captcha's REST API directly. **No engine has ever
-been run against the live skyscanner.com, from any environment** — this repo's own build environment could not even *read*
-skyscanner.com to check the page's structure (WebFetch there returns
-ROBOTS_DISALLOWED, and that restriction was not bypassed). This means
-`flight_parser.py`'s selectors and JSON-shape heuristics are best-effort
-guesses, not confirmed site knowledge — see its module docstring's
-`# TODO: verify live` markers. This file is the checklist for closing that
-gap for real, on a machine that can reach the site.
+> **Status, 2026-12-17.** The `web-unified-search` XHR parser is verified
+> against real responses (hand-cleared local Chrome, 2026-09-29; the 2Captcha
+> Scraping Browser API with a GB exit, 2026-12-17 — see README "Read this
+> before trusting a run" and "Verification"). The `__NEXT_DATA__` and DOM
+> fallbacks are still unverified guesses (`# TODO: verify live` in
+> `flight_parser.py`). This file is the checklist for re-measuring all of it
+> on a machine that can reach the site.
 
 Run everything below from a normal terminal on your own machine — wherever
 this repo lives for you.
@@ -41,7 +32,7 @@ This is the step nothing else in this repo could do for you:
 
 ```bash
 python3 playwright_scraper.py --origin LHR --destination JFK \
-  --depart-date 2026-10-15 --max-results 10 \
+  --depart-date 2027-03-15 --max-results 10 \
   --format json --out /tmp/sky_test.json --dump-html
 echo "exit code: $?"
 cat /tmp/sky_test.json.meta.json 2>/dev/null || echo "(no sidecar — see below)"
@@ -58,48 +49,28 @@ Three outcomes, and what each one means:
   like even when the exit code says 0. This is the difference README's
   own honesty section can't check for you.
 - **`exit code: 4` (zero products), no `.meta.json` written** (by design —
-  see `output_writer.finish_run`): open `sky_test_debug.html` and compare
-  it against `flight_parser.py`'s `_CARD_SELECTORS` / the `_find_itinerary_
-  lists()` heuristic. This is the expected first-run outcome if the
-  selectors need updating — not evidence the free path is blocked.
-- **`exit code: 3` (blocked)**: the same page came back with a
-  `captcha_solver.GENERIC_BOT_CHALLENGE_MARKERS` hit — most likely
-  `"px-captcha"`. **This is what a plain local-first run actually got,
-  live, on 2026-09-17**: a PerimeterX "Are you a person or a robot?"
-  challenge page (`px-cloud.net`, `<div id="px-captcha">`), not search
-  results. `flight_parser.BOT_CHALLENGE_MARKERS` now has two
-  site-specific entries from that exact capture (see its docstring) —
-  this exit code on its own is NOT evidence of a bug; it's the expected
-  outcome of a request PerimeterX decided to challenge. To get PAST it to
-  a genuine results page (still needed — a block page proves detection
-  works, not that the parser does):
-  - Try `--fingerprint` (works on all three engines now) and/or a
-    residential `--proxy` — a plain local Chromium with no proxy and no
-    device-identity story is the easiest case for PerimeterX to flag.
-  - **Update, 2026-09-20 — `--cdp-endpoint` was tried live and did NOT
-    get past it**: a real run over a real 2Captcha Scraping Browser API
-    session still got the same `px-captcha` challenge — its bundled
-    auto-solve extension did not clear it either. This repo does not
-    implement a PerimeterX solve; 2Captcha's PerimeterX page (read
-    2026-09-29) says that solver is under development (see
-    `captcha_solver.py`'s module docstring). Don't
-    expect `--cdp-endpoint` alone to solve this. Two things are still
-    worth trying instead, neither of which is a solve:
-    - `--cdp-block-retries N` (default 2) reconnects for a fresh Scraping
-      Browser session on a blocked result and retries — PerimeterX-style
-      defenses are reputation/behavior-based, so a fresh-enough session
-      sometimes just isn't challenged. Not guaranteed.
-    - `--cookies-file path.json` loads cookies from a session a HUMAN
-      solved manually in a real browser once (see its own `--help` text).
-      If you ever do get a genuine results page — this way, by luck on a
-      fresh `--cdp-endpoint` session, or any other way — that's the
-      capture `flight_parser.py`'s selectors actually need, see the next
-      bullet, and also worth dropping the cookies (redacted) or at least
-      the fact that it worked into `captures/`.
+  see `output_writer.finish_run`): the search API answered with no
+  itineraries. Check the route and the dates.
+- **`exit code: 5`, `stop_reason: search_api_not_received` or
+  `parser_found_nothing`** (the run's last line says which): the search
+  never answered (a past date, or a challenge took the page first), or it
+  stated itineraries the parser could not read — then open
+  `sky_test_debug.html` / `*_search_api_debug.json` and compare them with
+  `flight_parser.py`.
+- **`exit code: 3` (blocked)**: the page carried PerimeterX's challenge
+  (`flight_parser.BOT_CHALLENGE_MARKERS`: `/sttc/px/captcha-v2/`), or the
+  search API itself answered HTTP 403. This is what a plain local run gets
+  (measured again 2026-12-17) and is not evidence of a bug. What got past it:
+  - **The Scraping Browser API with a GB exit** (step 6) — about half the
+    runs on 2026-12-17, usually the first 10 itineraries (`partial`, exit 6).
+    US exits were refused every time.
+  - **Your own Chrome with `--wait-for-human`** (README), 2026-09-29.
+  - Not enough on their own (2026-12-17): `--fingerprint`, `--stealth`, a
+    residential `--proxy`, `--cookies-file` (2026-09).
 
 Whatever you find, **updating `flight_parser.py`'s selectors/heuristics to
 match what you actually saw — with a saved, scrubbed fixture under
-`tests/fixtures/` and a new `smoke_test.py` check against it — is the
+`fixtures/` and a new `smoke_test.py` check against it — is the
 single most valuable contribution this repo can receive** (see
 `CONTRIBUTING.md`).
 
@@ -109,7 +80,7 @@ single most valuable contribution this repo can receive** (see
 python3 -m venv .venv-selenium   # separate venv — see README "Engines"
 source .venv-selenium/bin/activate
 pip install -r requirements-selenium.txt
-python3 selenium_scraper.py --origin LHR --destination JFK --depart-date 2026-10-15 --out /tmp/sky_selenium.json
+python3 selenium_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 --out /tmp/sky_selenium.json
 ```
 
 ## 4. Puppeteer (pyppeteer), for real
@@ -118,8 +89,12 @@ python3 selenium_scraper.py --origin LHR --destination JFK --depart-date 2026-10
 python3 -m venv .venv-puppeteer
 source .venv-puppeteer/bin/activate
 pip install -r requirements-puppeteer.txt
-python3 puppeteer_scraper.py --origin LHR --destination JFK --depart-date 2026-10-15 --out /tmp/sky_puppeteer.json
+python3 puppeteer_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 --out /tmp/sky_puppeteer.json
 ```
+
+On Apple Silicon pyppeteer's own Chromium (x86_64) does not start; the run
+exits 5 and says so. Set `PYPPETEER_EXECUTABLE_PATH` to Playwright's
+Chromium or to Google Chrome (README "Engines").
 
 ## 5. The 2Captcha REST API, with your real key
 
@@ -138,10 +113,18 @@ print('balance: \$%.2f' % c.get_balance())
 
 ## 6. The Scraping Browser API (`--cdp-endpoint`), for real
 
-`SKYSCANNER_CDP_ENDPOINT` in `.env` is picked up automatically:
+Create a GB profile and put its endpoint into `.env` (README "Usage"):
 
 ```bash
-python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-10-15 --out /tmp/sky_cdp.json
+python3 browser_profiles.py accounts
+python3 browser_profiles.py new-profile --account-id ID --country gb
+python3 browser_profiles.py use --account-id ID --profile-id PID --write-env
+```
+
+`SKYSCANNER_CDP_ENDPOINT` in `.env` is then picked up automatically:
+
+```bash
+python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 --out /tmp/sky_cdp.json
 ```
 
 **Gotcha**, same as the rest of the family: if `.env` has BOTH
@@ -156,11 +139,11 @@ above)**, try the two PerimeterX mitigations:
 
 ```bash
 # reconnect for a fresh Scraping Browser session up to 4 more times on a blocked result
-python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-10-15 \
+python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 \
   --cdp-block-retries 4 --out /tmp/sky_cdp.json
 
 # reuse cookies from a session you solved manually yourself in a real browser
-python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-10-15 \
+python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 \
   --cookies-file my_cookies.json --out /tmp/sky_cdp.json
 ```
 
@@ -175,38 +158,33 @@ closes).
 ## 7. The residential proxy (`--proxy` / `SKYSCANNER_PROXY`), for real
 
 ```bash
-python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2026-10-15 --out /tmp/sky_proxy.json
+python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 --out /tmp/sky_proxy.json
 ```
 
-## 8. Push to GitHub and let CI do the rest
+## 8. Let CI do the rest
 
-```bash
-git remote add origin git@github.com:2scraper/skyscanner-scraper.git
-git push -u origin main
-git push --tags
-```
+Changes go to a branch and a pull request; `tests.yml` runs on it. In the
+GitHub repo's Settings:
 
-Then, in the GitHub repo's Settings:
-
-- **Secrets and variables → Actions**: add `TWOCAPTCHA_KEY`,
-  `SKYSCANNER_CDP_ENDPOINT` / `SKYSCANNER_PROXY` (only if you want the
-  `canary-cdp` job using them — `canary-local` needs no secrets at all),
-  and `CLAUDE_CODE_OAUTH_TOKEN` (for `claude.yml` / `claude-code-review.yml`
-  — both silently no-op without it, by design, rather than failing every
-  PR check).
-- **Actions → canary → Run workflow**: dispatch it manually at least once
-  rather than waiting a day for the cron and trusting the badge blind —
-  this is this repo's actual FIRST live test, so look at the run's log and
-  uploaded artifact, not just the badge color.
+- **Secrets and variables → Actions**: `SKYSCANNER_PROXY` for the
+  "canary (local Chromium via SKYSCANNER_PROXY)" job and
+  `SKYSCANNER_CDP_ENDPOINT` (a **GB** profile, see step 6) plus
+  `TWOCAPTCHA_KEY` for the "canary (Scraping Browser API via
+  SKYSCANNER_CDP_ENDPOINT)" job — each job fails with an error naming its
+  missing secret. `CLAUDE_CODE_OAUTH_TOKEN` for `claude.yml` /
+  `claude-code-review.yml` (both no-op without it).
+- **Actions → canary → Run workflow**: dispatch it by hand rather than
+  waiting for the weekly cron (Mondays), and read the run's log and uploaded
+  artefacts, not just the badge colour.
 
 ## 9. What "done" looks like
 
 - `tests.yml` green on both Python versions and all three `engine-smoke`
   matrix legs.
 - At least one manually-dispatched `canary.yml` run, looked at — not just
-  the badge — including whichever of the three outcomes in step 2 above it
+  the badge — including whichever of the outcomes in step 2 above it
   landed on.
 - If step 2 landed on anything other than a clean `complete` with
   plausible-looking rows: `flight_parser.py` updated to match what you
-  actually saw, with a fixture under `tests/fixtures/` and a new
+  actually saw, with a fixture under `fixtures/` and a new
   `smoke_test.py` check, per `CONTRIBUTING.md`.

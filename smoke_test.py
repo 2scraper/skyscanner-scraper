@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import csv
 import json
+import importlib.util
 import os
 import re
 import sys
@@ -3328,6 +3329,99 @@ def run() -> int:
         print(f"  FAIL: {name}\n        {detail}")
     return 0 if not failed else 1
 
+
+
+# --------------------------------------------------------------------------- #
+# README-literal test, 2026-12-17
+# --------------------------------------------------------------------------- #
+@check("2026-12-17: CLI input checks — bad date, foreign --url, return before depart, 2-letter code")
+def _():
+    import argparse as _ap
+    ns = lambda **kw: _ap.Namespace(**{**dict(url=None, origin="LHR", destination="JFK",
+                                              depart_date="2027-03-15", return_date=None), **kw})
+    assert fp.search_args_problem(ns()) is None
+    assert "real date" in fp.search_args_problem(ns(depart_date="2027-13-45"))
+    assert "before" in fp.search_args_problem(ns(return_date="2027-03-01"))
+    assert "3-letter" in fp.search_args_problem(ns(origin="LH"))
+    assert "skyscanner" in fp.search_args_problem(ns(url="https://example.com/x"))
+    for ok in ("https://www.skyscanner.com/transport/flights/lhr/jfk/270315/",
+               "https://www.skyscanner.net/x", "https://www.skyscanner.co.uk/x", "http://127.0.0.1:8000/x"):
+        assert fp.search_args_problem(ns(url=ok)) is None, ok
+    assert "in the past" in fp.past_date_warning(ns(depart_date="2020-01-01"))
+    assert fp.past_date_warning(ns()) is None
+
+
+@check("2026-12-17: every finish_run outcome logs one closing line with exit, status and stop_reason")
+def _():
+    import logging as _lg
+    seen = []
+    h = _lg.Handler(); h.emit = lambda r: seen.append(r.getMessage())
+    lg = _lg.getLogger("output_writer"); lg.addHandler(h); lg.setLevel(_lg.INFO)
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            code = output_writer.finish_run(
+                products=[], out_path=os.path.join(td, "o.json"), fmt="json", engine="t", url="u",
+                pages_requested=1, pages_completed=1, failed_pages=None, blocked=False,
+                remote_api_error=False, allow_empty=False, started_at=0.0,
+                extra_meta={"search_api_answered": 0})
+    finally:
+        lg.removeHandler(h)
+    assert code == 5
+    assert any("Result: exit 5" in m and "search_api_not_received" in m and "nothing written" in m
+               for m in seen), seen
+
+
+@check("2026-12-17: diff_runs usage errors exit 2 (1 is --fail-on-change), sample_output gets a hint")
+def _():
+    import subprocess as _sp
+    r = _sp.run([sys.executable, str(ROOT / "diff_runs.py"), str(ROOT / "sample_output.json"),
+                 str(ROOT / "sample_output.json")], capture_output=True, text=True)
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert "schema example" in r.stderr
+
+
+@check("2026-12-17: Scraping Browser URL builder takes the account login/password, not the API key")
+def _():
+    u = scraper_api_client.TwoCaptchaClient.scraping_browser_connection_url(
+        login="acc", password="pw", country="gb", profile_id="p1")
+    assert u == "ws://acc-country-gb-pid-p1:pw@cb.2captcha.com:9222", u
+    src = (ROOT / "browser_profiles.py").read_text(encoding="utf-8")
+    assert '"/browser/profiles"' in src and "connectionUri" in src
+
+
+@check("2026-12-17: pyppeteer runs under asyncio.run and recognises an x86_64-only Chromium")
+def _():
+    src = (ROOT / "puppeteer_scraper.py").read_text(encoding="utf-8")
+    assert "asyncio.get_event_loop().run_until_complete" not in src
+    assert "asyncio.run(run(args))" in src
+    if importlib.util.find_spec("pyppeteer") is None:
+        return
+    import puppeteer_scraper as ps
+    with tempfile.TemporaryDirectory() as td:
+        x86 = os.path.join(td, "x86"); arm = os.path.join(td, "arm")
+        open(x86, "wb").write(b"\xcf\xfa\xed\xfe\x07\x00\x00\x01" + b"\0" * 8)
+        open(arm, "wb").write(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + b"\0" * 8)
+        assert ps._macho_is_x86_64_only(x86) and not ps._macho_is_x86_64_only(arm)
+
+
+@check("2026-12-17: Selenium sets aside a credentialed CDP endpoint from .env, refuses a typed one")
+def _():
+    src = (ROOT / "selenium_scraper.py").read_text(encoding="utf-8")
+    assert '_cdp_endpoint_source' in src and "set aside" in src
+    assert "answered HTTP 407" in src and '"proxy_auth_failed"' in src
+
+
+@check("2026-12-17: a batch where every route failed or was partial but rows exist is partial (6), not complete")
+def _():
+    import batch_scraper as bs
+    outs = [bs.RouteOutcome(route=r, exit_code=c, via="2captcha", rows=n)
+            for r, c, n in (("A", 5, 0), ("B", 6, 10), ("C", 5, 0))]
+    kw = bs.batch_outcome(outs, have_rows=True)
+    with tempfile.TemporaryDirectory() as td:
+        code = output_writer.finish_run(products=[_one_row()], out_path=os.path.join(td, "b.json"),
+                                        fmt="json", engine="batch", url="r", allow_empty=False,
+                                        started_at=0.0, **kw)
+    assert code == 6, code
 
 if __name__ == "__main__":
     sys.exit(run())

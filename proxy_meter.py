@@ -430,7 +430,7 @@ async def install_pyppeteer(page, meter: Optional[ProxyMeter]) -> None:
     # The budget can trip on another thread (a concurrent worker, or a
     # thread that drains another engine's events) that has no event loop of
     # its own: hand the block to the loop this page runs on.
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
 
     async def _send_block():
         try:

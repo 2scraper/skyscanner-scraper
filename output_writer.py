@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import json
+import logging
 import os
 import tempfile
 import time
@@ -291,6 +292,32 @@ def write_meta(
 
 ATTEMPT_META_SUFFIX = ".latest_attempt.meta.json"
 
+_log = logging.getLogger("output_writer")
+
+# One line per outcome, printed at the end of every run (2026-12-17: a
+# Scraping Browser run ended with exit 5 and not a word about why — the
+# sidecar that carries `stop_reason` is only written for rows or a proxy).
+_OUTCOME_HINTS = {
+    "search_api_not_received": "the site's search API never answered (a past date, or the page was "
+                               "taken over by a challenge before it searched)",
+    "parser_found_nothing": "the search API stated itineraries and the parser read none — "
+                            "re-run with --dump-html and see flight_parser.py",
+    "empty": "the search answered with no itineraries — check the route and dates",
+    "blocked": "the site served a challenge or refused the search",
+    "remote_api_error": "the content was never obtained (remote API, navigation or proxy error — see above)",
+    "proxy_budget_exceeded": "--proxy-budget-mb was spent",
+    "search_incomplete": "the site had not finished the search when the run stopped",
+}
+
+
+def _log_outcome(exit_code: int, status: str, stop_reason: str, rows: int,
+                 written: Optional[str]) -> None:
+    hint = _OUTCOME_HINTS.get(stop_reason) or _OUTCOME_HINTS.get(status) or ""
+    where = (f"{rows} itineraries written to {written}" if written
+             else "nothing written (an earlier output at this path, if any, is untouched)")
+    _log.info("Result: exit %d — status %s, stop_reason %s; %s.%s", exit_code, status,
+              stop_reason, where, f" {hint[:1].upper()}{hint[1:]}." if hint and exit_code else "")
+
 
 def finish_without_fetch(
     out_path: str, *, stop_reason: str, engine: str, url: str,
@@ -441,6 +468,7 @@ def finish_run(
         if metered:
             write_meta(out_path, path=f"{out_path}{ATTEMPT_META_SUFFIX}",
                        extra=extra_meta, **meta_kwargs)
+        _log_outcome(exit_code, status, meta_kwargs["stop_reason"], 0, None)
         return exit_code
 
     escaped = write_output(products, out_path, fmt)
@@ -452,4 +480,5 @@ def finish_run(
     if metered:
         write_meta(out_path, path=f"{out_path}{ATTEMPT_META_SUFFIX}",
                    extra=extra_meta, **meta_kwargs)
+    _log_outcome(exit_code, status, meta_kwargs["stop_reason"], len(products), out_path)
     return exit_code

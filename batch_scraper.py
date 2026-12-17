@@ -273,6 +273,11 @@ def batch_outcome(outcomes: List[RouteOutcome], have_rows: bool) -> dict:
         "failed_pages": failed,
         "blocked": not have_rows and EXIT_BLOCKED in failed_codes,
         "remote_api_error": not have_rows and bool(failed_codes) and EXIT_BLOCKED not in failed_codes,
+        # Rows from some routes while others failed is partial even when no
+        # route fully succeeded (2026-12-17: two routes exit 5 and one
+        # partial route were reported as `complete`, exit 0 — finish_run's
+        # failed-pages rule needs at least one completed "page").
+        "incomplete": have_rows and bool(failed),
     }
 
 
@@ -340,6 +345,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     code = finish_run(
         products=products, out_path=args.out, fmt=args.format, engine="batch:playwright",
         url=args.routes_file, allow_empty=args.allow_empty, started_at=started_at,
+        price_confirmed_pct=(sum(1 for p in products if p.price is not None) / len(products)
+                             if products else None),
         extra_meta={"per_route": [asdict(o) for o in outcomes], "routes_requested": len(routes),
                     **budget.sidecar()},
         **batch_outcome(outcomes, have_rows=bool(products)),

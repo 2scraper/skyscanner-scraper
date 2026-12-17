@@ -1,0 +1,20 @@
+{
+  "status": "partial",
+  "stop_reason": "search_incomplete",
+  "engine": "playwright",
+  "url": "https://www.skyscanner.com/transport/flights/LHR/JFK/270315/?adults=1&currency=USD&cabinclass=economy",
+  "pages_requested": 20,
+  "pages_completed": 21,
+  "failed_pages": [],
+  "product_count": 10,
+  "price_confirmed_pct": 1.0,
+  "started_at": 1797513165.1659389,
+  "finished_at": 1797513215.512758,
+  "results_source": "search_api",
+  "search_api_responses": 1,
+  "search_api_answered": 1,
+  "search_api_status": "incomplete",
+  "itineraries_available": 10,
+  "capped_by_max_results": false,
+  "search_incomplete": true
+}

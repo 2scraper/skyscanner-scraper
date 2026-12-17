@@ -8,7 +8,7 @@
 ![engines](https://img.shields.io/badge/engines-Playwright%20%7C%20Selenium%20%7C%20Puppeteer-informational)
 ![local-first](https://img.shields.io/badge/local--first-yes-success)
 
-**Skyscanner scraper** — an open-source (MIT) Python tool that reads skyscanner.com flight searches and writes itineraries with price, airline, departure and arrival times, duration and stops to JSON or CSV. Measured 2026-09-29, none of `--proxy`, `--cdp-endpoint` (the Scraping Browser API) or `--fingerprint` got past PerimeterX on its own; what returned real results was your own local Chrome plus a person clearing the challenge once. Use it to build a fare dataset for a route and dates, or compare two runs with `diff_runs.py` to see price changes per itinerary.
+**Skyscanner scraper** — an open-source (MIT) Python tool that reads skyscanner.com flight searches and writes itineraries with price, airline, departure and arrival times, duration and stops to JSON or CSV. Measured 2026-12-17, the 2Captcha Scraping Browser API (`--cdp-endpoint`) with a **GB** exit returned real search results in about half the runs (5 of 11), most often only the first 10 itineraries — while US exits, local Chromium with or without a residential proxy, and `--fingerprint` were challenged by PerimeterX. Your own local Chrome with a person clearing the challenge once (`--wait-for-human`) worked on 2026-09-29. Use it to build a fare dataset for a route and dates, or compare two runs with `diff_runs.py` to see price changes per itinerary.
 
 skyscanner.com flight-search scraper: origin/destination/dates in, a flat
 list of itineraries out. Three engines (Playwright primary, Selenium and
@@ -19,9 +19,9 @@ scrapers.
 
 ## Read this before trusting a run
 
-What is measured, as of 2026-09-29. The dated investigation that got here
-(2026-09-17 → 2026-09-29) is in `CHANGELOG.md`. **Re-checked 2026-12-07 and
-2026-12-11: no automated route returned results** — see
+What is measured. The dated investigation (2026-09-17 → 2026-09-29) is in
+`CHANGELOG.md`. **Re-checked 2026-12-17: the Scraping Browser API with a GB
+exit returned results; every other automated route was challenged** — see
 [Requirements and access](#requirements-and-access) and
 [Verification](#verification).
 
@@ -51,7 +51,18 @@ What is measured, as of 2026-09-29. The dated investigation that got here
   with a US exit (three fresh sessions), were both served the PerimeterX
   challenge page and exited 3.
   `--scraper-api` returned pages without flights, because it cannot see the
-  XHR. `--stealth` has not been live-tested.
+  XHR. Re-measured 2026-12-17 from a home address: local Chromium (all three
+  engines, plain, `--stealth`, through a GB residential proxy) and US
+  Scraping Browser profiles (0/7) were challenged or refused.
+- **What worked automated on 2026-12-17: the Scraping Browser API with a GB
+  exit.** Two GB profiles, one session per run, 11 runs: 4 got the first
+  search-API answer (10 itineraries, `partial`, exit 6 — PerimeterX stepped
+  in before the next poll), 1 got the whole search (`complete`, 440
+  itineraries offered for LHR→JFK), 6 were refused. The Docker image and a
+  `batch_scraper.py` route also got a `complete` search.
+  So: a GB profile, `--cdp-block-retries`, and expect partial runs.
+  `browser_profiles.py` creates one and writes its endpoint into `.env` (see
+  [Usage](#usage)).
 - **What a captcha solver can and cannot do here — the narrow version.**
   Skyscanner's challenge page (captured 2026-09-17, -22 and -29) carries
   PerimeterX's own "Press & Hold" and no third-party widget: no reCAPTCHA,
@@ -73,9 +84,10 @@ This does **not** require 2Captcha's paid Scraping
 Browser API to run. The default is an ordinary local headless Chromium,
 no proxy, no key, no account. `--proxy` / `--cdp-endpoint` / `--fingerprint`
 are opt-in power options for volume, a specific exit country, or a
-consistent device identity. On this site, measured 2026-09-29, none of them
-got past PerimeterX on its own; what returned real results was your own
-local Chrome plus a person clearing the challenge once (see above).
+consistent device identity. On this site, measured 2026-12-17, only
+`--cdp-endpoint` with a GB exit got past PerimeterX, and not on every run;
+your own local Chrome plus a person clearing the challenge once worked on
+2026-09-29 (see above).
 
 ## Requirements and access
 
@@ -83,12 +95,12 @@ local Chrome plus a person clearing the challenge once (see above).
 |---|---|
 | Runtime | Python 3.9+ (CI runs 3.9 and 3.12); Playwright is the primary engine, Selenium or pyppeteer as alternatives, one per virtualenv |
 | Coverage | skyscanner.com flight searches by origin, destination and dates, one-way or round trip: one row per itinerary with price, airline, times, duration and stops, read from the site's own search XHR. See [Output contract](#output-contract) |
-| Required for the documented scenario | **No working path as of 2026-12-14.** A datacentre address with no proxy (2026-12-11) and a 2Captcha residential proxy (2026-12-07) were served a challenge page. Through the 2Captcha Scraping Browser API with a US exit (2026-12-13/14) the search page's HTML loads, but the site's search API answers HTTP 403 and the page then moves to the challenge page, so no flights arrive. The last real results (2026-09-29) came from a person's own local Chrome with the challenge cleared once by hand (`--wait-for-human`); that path has not been re-measured since. It needs no 2Captcha key |
-| Optional: 2Captcha Scraping Browser API | `--cdp-endpoint`. Served a challenge page on every measured run, 2026-09-20 to 2026-12-07 (on 2026-12-07 the remote browser also closed mid-run on the retry). On 2026-12-13/14 a US session loaded the search page, but its search API call was refused (HTTP 403) and the page moved to the challenge page |
+| Required for the documented scenario | **The 2Captcha Scraping Browser API with a GB exit** (`SKYSCANNER_CDP_ENDPOINT`, created with `browser_profiles.py`), measured 2026-12-17: 5 of 11 runs got itineraries, usually the first 10 (`partial`), once the whole search. With no 2Captcha account: your own local Chrome with the challenge cleared once by hand (`--wait-for-human`), last measured 2026-09-29 |
+| Optional: 2Captcha Scraping Browser API | `--cdp-endpoint`. 2026-12-17: GB profiles got results (see above), US profiles 0/7 (search API HTTP 403 or the challenge page). Before that, every run from 2026-09-20 to 2026-12-14 (US exits) was challenged or refused |
 | Optional: residential proxies | `--proxy` / `SKYSCANNER_PROXY`. A 2Captcha residential exit was served a challenge page on every weekly canary from 2026-10-16 to 2026-12-07 |
 | Optional: Scraper API | `--scraper-api` gets HTML only, which carries no flights (2026-09) |
 | Optional: captcha solving, fingerprint | This repository does not implement a solve for the challenge this site serves, so no solve is bought. `--fingerprint` was challenged too (2026-09) |
-| Measured | Scraping Browser API on 2026-12-13 at `20ddb88` and 2026-12-14 on this fix; free run on 2026-12-11 and weekly canary on 2026-12-07, both at `8c25017`; the served runs are from 2026-09-29 (commit not recorded). See [Verification](#verification) |
+| Measured | 2026-12-17 at `10759fa`: every route above from a home address in Europe, plus Docker; earlier: 2026-12-13/14 (Scraping Browser, US), 2026-12-11 (free run), weekly canary; the hand-cleared runs are from 2026-09-29. See [Verification](#verification) |
 
 ## Install
 
@@ -126,10 +138,43 @@ python3 playwright_scraper.py --origin LHR --destination JFK \
 # a full search URL directly (escape hatch — bypasses --origin/--destination/date-building)
 python3 playwright_scraper.py --url "https://www.skyscanner.com/transport/flights/lhr/jfk/270315/"
 
-# with 2Captcha's Scraping Browser API (opt-in — see "Local-first" above)
+# with 2Captcha's Scraping Browser API (opt-in — see "Local-first" above):
+# once, get a GB profile's endpoint into .env (TWOCAPTCHA_KEY must be set there)
+python3 browser_profiles.py accounts                                   # your Browser API account ids
+python3 browser_profiles.py new-profile --account-id ID --country gb   # prints the profile id
+python3 browser_profiles.py use --account-id ID --profile-id PID --write-env
+# then the same command as above picks SKYSCANNER_CDP_ENDPOINT up from .env
 python3 playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15 \
-  --cdp-endpoint "$SKYSCANNER_CDP_ENDPOINT"
+  --cdp-block-retries 4 --out sky_results.json
 ```
+
+The endpoint is the Browser API **account's** login and password with the
+profile id (`ws://{login}-country-gb-pid-{profileId}:{password}@cb.2captcha.com:9222`),
+not your API key; `browser_profiles.py` takes the finished string from the
+API rather than assembling it. A profile serves one connection at a time and
+stays locked for about a minute after a run. Use GB: on 2026-12-17 US
+profiles were refused every time.
+
+Every run ends with one line saying how it ended, e.g.
+`Result: exit 3 — status blocked, stop_reason blocked; nothing written …`.
+Input is checked first: a date that is not `YYYY-MM-DD`, a return before
+the departure, an origin/destination that is not a 3-letter code, or a
+`--url` that is not skyscanner exits `2`. A departure in the past only
+warns: the site shows the page but never searches it (exit 5,
+`search_api_not_received`).
+
+### Docker
+
+```bash
+docker build -t skyscanner-scraper .      # runs the offline suite during the build
+docker run --rm --env-file .env -v "$PWD/out:/out" skyscanner-scraper \
+  --origin LHR --destination JFK --depart-date 2027-03-15 --out /out/sky.json
+```
+
+The image is the Playwright engine (`ENTRYPOINT playwright_scraper.py`),
+headless, so over `.env`'s `SKYSCANNER_CDP_ENDPOINT` it is the Scraping
+Browser route; `--wait-for-human` needs a window and does not apply.
+Measured 2026-12-17 with a GB profile: `complete`, exit 0.
 
 ### Many searches at once: `batch_scraper.py`
 
@@ -154,9 +199,10 @@ all routes ok (or empty), `6` some failed, `3` none produced a row and one
 was blocked; a batch with no rows writes nothing unless `--allow-empty`.
 
 Verified live 2026-09-29: 3/3 routes, 1690 itineraries via local Chrome with
-no challenge (LHR-JFK 385, LHR-BCN round trip 1000+, LON-PAR 305). The
-2Captcha fallback runs and reports correctly, but against PerimeterX it came
-back blocked (exit 3), as every automated run so far. Round trips: rows
+no challenge (LHR-JFK 385, LHR-BCN round trip 1000+, LON-PAR 305). On
+2026-12-17, with `--no-launch-chrome` and a GB Scraping Browser profile in
+`.env`, the fallback got LHR-JFK `complete` (440) and 10 each for the other
+two routes (partial): 460 rows, exit 6. Round trips: rows
 carry the outbound leg's times only.
 
 ### When PerimeterX challenges you: `--wait-for-human`
@@ -388,11 +434,16 @@ drivers, not the site):
   chromedriver's `debuggerAddress` takes a bare `host:port`; the Scraping
   Browser API's `ws://login:pass@host:port` shape needs an authenticated
   WebSocket upgrade, which only Playwright's `connect_over_cdp` and
-  pyppeteer's `connect` support. `selenium_scraper.py` refuses a
-  credentialed `--cdp-endpoint` outright (exit 2).
+  pyppeteer's `connect` support. `selenium_scraper.py` refuses a typed
+  credentialed `--cdp-endpoint` (exit 2); one that comes from `.env` /
+  `SKYSCANNER_CDP_ENDPOINT` is set aside with a notice and the run uses a
+  local Chrome.
 - **Selenium's `--proxy-server` cannot authenticate at all.** A `--proxy`
   with credentials has them stripped before reaching Chrome, with a loud
-  warning — never a silent no-op.
+  warning. That works only with a proxy that also allows this machine's IP;
+  a gateway that wants the login answers HTTP 407, which the run reports as
+  `proxy_auth_failed` (exit 5), not as a site block. 2Captcha proxies want
+  the login — use Playwright or pyppeteer with them.
 - **Selenium's `--cdp-block-retries` is weaker than Playwright's/
   Puppeteer's.** On those two engines, a retry over `--cdp-endpoint`
   reconnects for a genuinely fresh Scraping Browser session (a new exit
@@ -404,7 +455,12 @@ drivers, not the site):
   Scraping Browser API shape) is refused outright on Selenium before any
   of this runs (see the point above).
 - **pyppeteer is effectively unmaintained** (its own README points at
-  Playwright) — shipped for parity, not as a recommendation.
+  Playwright) — shipped for parity, not as a recommendation. Its own
+  Chromium download is an x86_64 build: on Apple Silicon it does not start,
+  and the run exits 5 saying so. Point `PYPPETEER_EXECUTABLE_PATH` at a
+  browser that runs there — Playwright's Chromium
+  (`python3 -c "from playwright.sync_api import sync_playwright as s; p = s().start(); print(p.chromium.executable_path); p.stop()"`)
+  or Google Chrome. Measured 2026-12-17 on Python 3.9 and 3.14.
 - Install **exactly one** engine per environment — Playwright and
   pyppeteer declare mutually unsatisfiable `pyee` pins, and pyppeteer
   collides with Selenium's `urllib3` pin. Use a venv per engine, same as
@@ -486,8 +542,12 @@ with `--scraper-api`.
   entries: `creatives` and `buckets` were empty, and `tags` only carried
   labels like `cheapest` / `shortest`. Not a promise that none ever appear.
 - **`diff_runs.py` compares like with like.** It refuses runs that differ in
-  route, dates, passengers, cabin or `sort`, and notes when either run was
-  capped by `--max-results` ("removed" may then be outside the slice).
+  route, dates, passengers, cabin or `sort`, and runs that are not
+  `complete` (a GB Scraping Browser run is often `partial`), and notes when
+  either run was capped by `--max-results` ("removed" may then be outside
+  the slice). A refusal exits 2; `--fail-on-change` exits 1 on a price
+  change. `sample_output.json` is a schema example with no sidecar, not a
+  run to diff against.
 - **Round trips: two legs, two sets of columns.** `departure_time` /
   `arrival_time` / `duration` / `stops` / `brand` describe the outbound leg;
   `return_departure_time` / `return_arrival_time` / `return_duration` /
@@ -525,6 +585,11 @@ with `--scraper-api`.
 
 | Date, commit | Check | Conditions | Result |
 |---|---|---|---|
+| 2026-12-17, `10759fa` | `playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-03-15` over the Scraping Browser API, `--cdp-block-retries 0` | home address in Europe; two GB profiles, 11 runs | 4 runs: 10 itineraries from the first search-API answer, then the challenge — `partial`, exit 6; 1 run: `complete`, 30 of 440 (default `--max-results`), exit 0; 5 runs exit 3; 1 run exit 5 (the search API never answered) |
+| 2026-12-17, `10759fa` | the same, Docker image | one GB profile | `complete`, 30 of 440, exit 0; `diff_runs.py` against the run above: 0 changes |
+| 2026-12-17, `10759fa` | `batch_scraper.py --routes-file routes.example.csv --no-launch-chrome` | GB profile in `.env` | LHR-JFK `complete` 440; LHR-BCN and LON-PAR 10 each (partial); exit 6 |
+| 2026-12-17, `10759fa` | the same search over two US profiles | 7 runs | search API HTTP 403 or the challenge page, exit 3 every time |
+| 2026-12-17, `10759fa` | local Chromium: Playwright, Selenium, pyppeteer; plain, `--stealth`, `--fingerprint`; a 2Captcha GB residential proxy; `--scraper-api` | home address in Europe | challenge page or app shell, exit 3; `--fingerprint` got HTTP 403 from the Fingerprint API (no plan on the key) |
 | 2026-12-14, this fix | the same command | the same conditions | the search API's HTTP 403 is reported: "The site refused the search call itself", exit 3 (blocked), nothing written |
 | 2026-12-14, `1f58a86` | network trace of the same search | the same conditions, one session | the search page's HTML: HTTP 200, 250 KB; the `web-unified-search` POST: HTTP 403; about 7 s after navigation the page moved to the site's challenge page |
 | 2026-12-13, `20ddb88` | `playwright_scraper.py --origin LHR --destination JFK --depart-date 2027-01-21 --max-results 20 --cdp-block-retries 0` through the 2Captcha Scraping Browser API | GitHub runner, `SKYSCANNER_CDP_ENDPOINT` with a US exit, one profile, one session | exit 5 "no itineraries recognised", nothing written. The snapshot was the search page's HTML taken before the page moved to the challenge; the trace above shows the search itself was refused. Read at the time as a served page — that reading was wrong |
@@ -547,6 +612,11 @@ job needs a secret: `SKYSCANNER_PROXY` (a residential proxy) or
 `SKYSCANNER_CDP_ENDPOINT` (a Scraping Browser API endpoint). Without its
 secret a job FAILS with an error naming the secret — a red canary badge
 here may mean "not configured", and the log says which.
+
+The Scraping Browser job is only as good as its endpoint's exit: on
+2026-12-17 GB profiles got results and US profiles did not, so point
+`SKYSCANNER_CDP_ENDPOINT` at a GB profile (`browser_profiles.py`). The
+2026-12-15 run (a US endpoint) was refused (HTTP 403 from the search API).
 
 With both secrets set, both jobs reached the site and were served a
 challenge page (2026-11-05: both exit 3; 2026-12-07: the proxy job exit 3,

@@ -39,6 +39,7 @@ import asyncio
 import json
 import logging
 import os
+import platform
 import sys
 import time
 from pathlib import Path
@@ -62,7 +63,7 @@ import proxy_check
 import proxy_meter
 import flight_parser as fp
 from captcha_solver import detect_from_html, solve_when_blocked
-from output_writer import EXIT_BAD_USAGE, EXIT_CRASH, Product, finish_run, finish_without_fetch, sku_key as _sku_key
+from output_writer import EXIT_BAD_USAGE, EXIT_CRASH, EXIT_REMOTE_API_ERROR, Product, finish_run, finish_without_fetch, sku_key as _sku_key
 from fingerprint_client import fetch_fingerprint, refuse_if_cdp, user_agent_from
 from proxy_pool import (BrowserClosed, Proxy, ProxyPool, ProxyParseError, browser_gone, is_proxy_dead_error,
                         load_proxies, log_browser_closed, redact_credentials)
@@ -81,6 +82,44 @@ CLOSE_TIMEOUT_S = 10.0
 log = logging.getLogger("puppeteer_scraper")
 
 _CHROMIUM_EXECUTABLE = os.environ.get("PYPPETEER_EXECUTABLE_PATH") or os.environ.get("PUPPETEER_EXECUTABLE_PATH")
+
+_CHROMIUM_HINT = (
+    "Point PYPPETEER_EXECUTABLE_PATH at a Chromium/Chrome that runs here, e.g. Playwright's: "
+    "python3 -c \"from playwright.sync_api import sync_playwright as s; p = s().start(); "
+    "print(p.chromium.executable_path); p.stop()\" — or the installed Google Chrome "
+    "(/Applications/Google Chrome.app/Contents/MacOS/Google Chrome). See README \"Engines\"."
+)
+
+
+class BrowserStartError(RuntimeError):
+    """The local browser could not be started — content not obtained (exit 5)."""
+
+
+def _macho_is_x86_64_only(path: str) -> bool:
+    """True for a thin x86_64 Mach-O binary (pyppeteer's bundled Chromium
+    r588429 on macOS). It cannot start on Apple Silicon without Rosetta and
+    pyppeteer then says only "Browser closed unexpectedly" (2026-12-17)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8)
+    except OSError:
+        return False
+    # MH_MAGIC_64 little-endian, then cputype CPU_TYPE_X86_64 (0x01000007).
+    return head[:4] == b"\xcf\xfa\xed\xfe" and head[4:8] == b"\x07\x00\x00\x01"
+
+
+def _bundled_chromium_unusable() -> Optional[str]:
+    """A reason the bundled Chromium cannot run on this machine, or None."""
+    if _CHROMIUM_EXECUTABLE or sys.platform != "darwin" or platform.machine() != "arm64":
+        return None
+    try:
+        from pyppeteer.chromium_downloader import chromium_executable
+        exe = str(chromium_executable())
+    except Exception:  # pragma: no cover - pyppeteer not installed / layout changed
+        return None
+    if os.path.exists(exe) and _macho_is_x86_64_only(exe):
+        return f"pyppeteer's own Chromium ({exe}) is an x86_64 build and does not start on Apple Silicon"
+    return None
 
 
 def _positive_int(value: str) -> int:
@@ -257,7 +296,15 @@ async def _launch(*, headless: bool, proxy: Optional[Proxy], cdp_endpoint: Optio
     kwargs = dict(headless=headless, args=args)
     if _CHROMIUM_EXECUTABLE:
         kwargs["executablePath"] = _CHROMIUM_EXECUTABLE
-    return await pyppeteer_launch(**kwargs)
+    reason = _bundled_chromium_unusable()
+    if reason:
+        raise BrowserStartError(f"{reason}. {_CHROMIUM_HINT}")
+    try:
+        return await pyppeteer_launch(**kwargs)
+    except Exception as exc:
+        raise BrowserStartError(
+            f"the browser did not start ({type(exc).__name__}: {str(exc).strip()[:200]}). {_CHROMIUM_HINT}"
+        ) from None
 
 
 async def _authenticate_if_needed(page, proxy: Optional[Proxy]) -> None:
@@ -410,7 +457,9 @@ async def scrape_search(
     scroll_error = False
 
     proxy = proxy_pool.next() if proxy_pool else None
-    log.info("Using proxy %s", proxy.masked() if proxy else "(no local proxy pool — direct connection, or a --cdp-endpoint session providing its own exit)")
+    log.info("Exit: %s", f"proxy {proxy.masked()}" if proxy else
+             "the --cdp-endpoint session's own" if args.cdp_endpoint else
+             "this machine's own address (no proxy)")
     try:
         browser = await _launch(headless=args.headless, proxy=proxy, cdp_endpoint=args.cdp_endpoint)
     except RuntimeError as exc:
@@ -422,7 +471,10 @@ async def scrape_search(
         # act on (page an engineer instead of retrying/alerting on the
         # remote dependency). Match the same shape the permanent-navigation
         # -failure path below already returns.
-        log.error("CDP connection failed — treating as remote_api_error, not a crash: %s", exc)
+        if isinstance(exc, BrowserStartError):
+            log.error("Local browser: %s", exc)
+        else:
+            log.error("CDP connection failed — treating as remote_api_error, not a crash: %s", exc)
         return [], False, True, 0, False
     page = await browser.newPage()
     if proxy_check.block_media(args, proxy, remote=bool(args.cdp_endpoint)):
@@ -494,7 +546,7 @@ async def scrape_search(
                 proxy_pool.report_failure(proxy, dead=True)
                 log.warning("Proxy %s is dead (%s) — not retrying the same exit.", proxy.masked(), message)
                 if stats is not None:
-                    stats.setdefault("dead_proxies", []).append(proxy.masked())
+                    stats.setdefault("dead_proxies", []).append(f"{proxy.host}:{proxy.port}")  # README: host and port only
                 break  # A dead proxy wants a different exit (run() rotates), not another try
             else:
                 log.warning("Navigation attempt %d/%d failed: %s", attempt + 1, args.retries + 1, message)
@@ -725,6 +777,13 @@ def _scrape_via_scraper_api(
 async def run(args: argparse.Namespace) -> int:
     started_at = time.time()
     search_stats: dict = {}
+    problem = fp.search_args_problem(args)
+    if problem:
+        print(f"Error: {problem}", file=sys.stderr)
+        return EXIT_BAD_USAGE
+    warning = fp.past_date_warning(args)
+    if warning:
+        log.warning(warning)
     start_url = _resolve_start_url(args)
     if not start_url:
         print("Error: provide --url, or --origin/--destination/--depart-date", file=sys.stderr)
@@ -834,12 +893,19 @@ async def run(args: argparse.Namespace) -> int:
         log.warning("Ignoring --stealth: a --cdp-endpoint browser already has its own identity.")
         args.stealth = False
     if args.fingerprint and not cdp_refused_fingerprint:
+        # The run stops rather than quietly scraping without the identity it
+        # was asked for (2026-12-17: a 403 from the Fingerprint API — no plan
+        # on the key — was followed by a plain run reported as "blocked").
         if client is None:
-            log.warning("--fingerprint requested but no --twocaptcha-key/TWOCAPTCHA_KEY set — continuing without one.")
-        else:
-            profile = fetch_fingerprint(client, tags=args.fp_tags, country=args.fp_country)
-            if profile:
-                user_agent = user_agent_from(profile)
+            print("Error: --fingerprint needs TWOCAPTCHA_KEY (or --twocaptcha-key).", file=sys.stderr)
+            return EXIT_BAD_USAGE
+        profile = fetch_fingerprint(client, tags=args.fp_tags, country=args.fp_country)
+        user_agent = user_agent_from(profile) if profile else None
+        if not user_agent:
+            log.error("--fingerprint: no fingerprint obtained (see the line above; HTTP 403 usually "
+                      "means the key has no Fingerprint API plan). Nothing was scraped; drop "
+                      "--fingerprint to run without one.")
+            return EXIT_REMOTE_API_ERROR
 
     try:
         if args.cdp_endpoint:
@@ -925,7 +991,9 @@ def main() -> int:
     args = build_arg_parser().parse_args()
     args = env_config.apply_env(args)
     try:
-        return asyncio.get_event_loop().run_until_complete(run(args))
+        # asyncio.run(), not get_event_loop(): the latter raises
+        # "There is no current event loop" on Python 3.14 (2026-12-17).
+        return asyncio.run(run(args))
     except KeyboardInterrupt:
         return EXIT_CRASH
 
