@@ -173,18 +173,20 @@ class TwoCaptchaClient:
     # ----------------------------------------------------------------- #
     # Scraping Browser API — one live CDP connection per profile
     # ----------------------------------------------------------------- #
+    @staticmethod
     def scraping_browser_connection_url(
-        self, *, country: Optional[str] = None, profile_id: Optional[str] = None
+        *, login: str, password: str, country: Optional[str] = None,
+        profile_id: Optional[str] = None,
     ) -> str:
-        """Returns a `ws://...@cb.2captcha.com:9222` endpoint. Reuse
-        `profile_id` across runs rather than minting a fresh one every
-        time — profiles are capped per account and each allows exactly one
-        live connection."""
-        key = self._require_key()
-        login = key  # 2Captcha's Scraping Browser auths the login on the key
+        """Returns a `ws://...@cb.2captcha.com:9222` endpoint. `login` and
+        `password` are the Browser API ACCOUNT's own, not the API key: with
+        the key in their place the service answers 401 "Wrong user name
+        format" (measured 2026-12-17). `browser_profiles.py use --write-env`
+        takes the finished string from the API instead of building it.
+        Reuse `profile_id` across runs — each allows one live connection."""
         cc = f"-country-{country}" if country else ""
         pid = f"-pid-{profile_id}" if profile_id else ""
-        return f"ws://{login}-zone-scraping_browser{cc}{pid}:{key}@cb.2captcha.com:9222"
+        return f"ws://{login}{cc}{pid}:{password}@cb.2captcha.com:9222"
 
     # ----------------------------------------------------------------- #
     # Fingerprint API

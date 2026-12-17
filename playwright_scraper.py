@@ -58,7 +58,7 @@ import proxy_meter
 import flight_parser as fp
 from captcha_solver import detect_from_html, solve_when_blocked
 from fingerprint_client import fetch_fingerprint, refuse_if_cdp, user_agent_from
-from output_writer import EXIT_BAD_USAGE, EXIT_CRASH, Product, finish_run, finish_without_fetch, merge_pages, sku_key as _sku_key
+from output_writer import EXIT_BAD_USAGE, EXIT_CRASH, EXIT_REMOTE_API_ERROR, Product, finish_run, finish_without_fetch, merge_pages, sku_key as _sku_key
 from proxy_pool import (Proxy, ProxyPool, ProxyParseError, browser_gone, is_proxy_dead_error, load_proxies,
                         log_browser_closed, redact_credentials)
 from scraper_api_client import TwoCaptchaAuthError, TwoCaptchaClient, TwoCaptchaError
@@ -359,7 +359,11 @@ async def _maybe_solve_captcha(
     if action == "no_captcha_detected":
         pass
     elif action == "skipped_products_present":
-        log.info("Captcha widget present but results already rendered — not solving.")
+        # Once per process: every scroll round re-checks, and a batch route
+        # printed this 42 times (2026-12-17).
+        (log.debug if getattr(_maybe_solve_captcha, "_said_skip", False) else log.info)(
+            "Captcha widget present but results already rendered — not solving.")
+        _maybe_solve_captcha._said_skip = True
     elif action == "warning_no_key":
         log.warning("Captcha solving skipped: %s", result.get("detail"))
     elif action == "warning_solver_error":
@@ -414,7 +418,9 @@ async def scrape_search(
     scroll_error = False
 
     proxy = proxy_pool.next() if proxy_pool else None
-    log.info("Using proxy %s", proxy.masked() if proxy else "(no local proxy pool — direct connection, or a --cdp-endpoint session providing its own exit)")
+    log.info("Exit: %s", f"proxy {proxy.masked()}" if proxy else
+             "the --cdp-endpoint session's own" if args.cdp_endpoint else
+             "this machine's own address (no proxy)")
     # Your own local Chrome (--cdp-endpoint on localhost): work in its real,
     # persistent profile so a challenge a person cleared stays cleared across
     # runs. A fresh context would be an empty incognito-like one every time.
@@ -471,7 +477,7 @@ async def scrape_search(
                 proxy_pool.report_failure(proxy, dead=True)
                 log.warning("Proxy %s is dead (%s) — not retrying the same exit.", proxy.masked(), message)
                 if stats is not None:
-                    stats.setdefault("dead_proxies", []).append(proxy.masked())
+                    stats.setdefault("dead_proxies", []).append(f"{proxy.host}:{proxy.port}")  # README: host and port only
                 break  # A dead proxy wants a different exit (run() rotates), not another try
             log.warning("Navigation attempt %d/%d failed: %s", attempt + 1, args.retries + 1, last_error)
             if attempt < args.retries:
@@ -596,13 +602,10 @@ async def scrape_search(
             cabin_class=args.cabin_class, stops=args.stops, sort=args.sort,
             max_results=args.max_results,
         ), result)
-        if result.source_used == "none" and round_num == 0 and not blocked:
-            log.warning(
-                "No itineraries recognised on the first render — either this search "
-                "genuinely has no results, or flight_parser.py's selectors need "
-                "updating for the current skyscanner.com markup (see its module "
-                "docstring). Re-run with --dump-html to inspect the captured page."
-            )
+        # No "selectors need updating" warning here: on 2026-12-17 it was
+        # printed on runs that turned out blocked (HTTP 403 search API) or
+        # went on to collect rows. finish_run's closing line names the
+        # real outcome, and points at the parser only for parser_found_nothing.
 
         round_skus = {_sku_key(p) for p in result.products}
         new_skus = round_skus - seen_skus
@@ -763,6 +766,13 @@ async def run(args: argparse.Namespace) -> int:
         print(f"Error: playwright is not installed ({_PLAYWRIGHT_IMPORT_ERROR}). "
               f"pip install -r requirements-playwright.txt && playwright install chromium", file=sys.stderr)
         return EXIT_CRASH
+    problem = fp.search_args_problem(args)
+    if problem:
+        print(f"Error: {problem}", file=sys.stderr)
+        return EXIT_BAD_USAGE
+    warning = fp.past_date_warning(args)
+    if warning:
+        log.warning(warning)
     start_url = _resolve_start_url(args)
     if not start_url:
         print("Error: provide --url, or --origin/--destination/--depart-date", file=sys.stderr)
@@ -875,12 +885,19 @@ async def run(args: argparse.Namespace) -> int:
         log.warning("Ignoring --stealth: a --cdp-endpoint browser already has its own identity.")
         args.stealth = False
     if args.fingerprint and not cdp_refused_fingerprint:
+        # The run stops rather than quietly scraping without the identity it
+        # was asked for (2026-12-17: a 403 from the Fingerprint API — no plan
+        # on the key — was followed by a plain run reported as "blocked").
         if client is None:
-            log.warning("--fingerprint requested but no --twocaptcha-key/TWOCAPTCHA_KEY set — continuing without one.")
-        else:
-            profile = fetch_fingerprint(client, tags=args.fp_tags, country=args.fp_country)
-            if profile:
-                user_agent = user_agent_from(profile)
+            print("Error: --fingerprint needs TWOCAPTCHA_KEY (or --twocaptcha-key).", file=sys.stderr)
+            return EXIT_BAD_USAGE
+        profile = fetch_fingerprint(client, tags=args.fp_tags, country=args.fp_country)
+        user_agent = user_agent_from(profile) if profile else None
+        if not user_agent:
+            log.error("--fingerprint: no fingerprint obtained (see the line above; HTTP 403 usually "
+                      "means the key has no Fingerprint API plan). Nothing was scraped; drop "
+                      "--fingerprint to run without one.")
+            return EXIT_REMOTE_API_ERROR
 
     merged: List[Product] = []
     blocked = False

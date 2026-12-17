@@ -9,6 +9,51 @@ rather than being a silent violation of that.
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-17
+
+From a README-literal test on 2026-12-17 (at `10759fa`).
+
+**Behaviour changes.**
+- Bad input exits 2 before anything starts: a date that is not `YYYY-MM-DD`
+  (was a traceback, exit 1), a return before the departure, an
+  origin/destination that is not a 3-letter code, a `--url` that is not
+  skyscanner (was opened in the browser). A past departure warns.
+- `--fingerprint` with no fingerprint obtained stops: exit 5 (exit 2 with no
+  key) instead of running without one.
+- Selenium: a `SKYSCANNER_CDP_ENDPOINT` with credentials from `.env` is set
+  aside and the run uses a local Chrome (a typed `--cdp-endpoint` still
+  exits 2); a proxy's HTTP 407 is `proxy_auth_failed`, exit 5, not "blocked".
+- `diff_runs.py`: a refusal or a missing sidecar exits 2 (was 1, which is
+  also `--fail-on-change`'s "price changed").
+- `scraper_api_client.TwoCaptchaClient.scraping_browser_connection_url()`
+  takes the Browser API account's `login`/`password` (keyword-only); with the
+  API key in their place the service answered 401 "Wrong user name format".
+
+### Added
+- `browser_profiles.py`: list Browser API accounts and profiles, create a
+  profile with an exit country (default GB), and write the API's own
+  connection string into `.env` without printing it.
+- Every run ends with one line: exit code, status, `stop_reason`, and what
+  was written — a run with no rows used to end with no word about why.
+- README: Docker section; the access picture re-measured on 2026-12-17 (the
+  Scraping Browser API with a GB exit returned results; US exits did not).
+
+### Fixed
+- `puppeteer_scraper.py` crashed on Python 3.14 ("There is no current event
+  loop"); it now uses `asyncio.run`.
+- pyppeteer's x86_64 Chromium on Apple Silicon: exit 5 in seconds with the
+  `PYPPETEER_EXECUTABLE_PATH` hint, not a crash after 30 s.
+- "No itineraries recognised … selectors need updating" was printed before
+  the run was classified, including on blocked runs and on runs that went on
+  to collect rows; the closing line now names the outcome.
+- `batch_scraper.py`: a batch whose routes all failed or were partial, with
+  rows collected, was reported `complete`, exit 0; it is `partial`, exit 6.
+- batch `.meta.json` carries `price_confirmed_pct`; `dead_proxies` are
+  host:port as documented; "results already rendered" is logged once.
+- TESTING.md: past dates, the "never run live" note, the exit-4 and marker
+  descriptions, `tests/fixtures/`, a `git push` to main, canary job names
+  and schedule.
+
 - Docs: README gains "Requirements and access" and "Verification" sections.
   Re-checked 2026-12-07 (weekly canary) and 2026-12-11 (a free run from a
   datacentre address): no automated route returned results — no proxy, a

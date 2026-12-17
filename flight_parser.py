@@ -660,3 +660,58 @@ def safe_parse_search_results(html: str, **kwargs) -> SearchResult:
     except Exception as exc:  # noqa: BLE001 — see docstring above
         log.error("A scroll round's HTML failed to parse — treating it as empty, not crashing: %s", exc)
         return SearchResult(products=[], source_used="none")
+
+# --------------------------------------------------------------------------- #
+# CLI input checks (2026-12-17: a bad date crashed with a traceback, exit 1;
+# a foreign --url was opened in the browser; a return before the departure
+# and a 2-letter code went to the site as typed).
+# --------------------------------------------------------------------------- #
+_PLACE_RE = re.compile(r"^[A-Za-z]{3}$")
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def search_args_problem(args) -> Optional[str]:
+    """A usage error to print (exit 2), or None. Accepts what the engines'
+    argparse Namespace carries: url, origin, destination, depart_date,
+    return_date."""
+    from urllib.parse import urlparse
+    url = getattr(args, "url", None)
+    if url:
+        host = (urlparse(url).hostname or "").lower()
+        if not (host in _LOCAL_HOSTS or host == "skyscanner.com" or ".skyscanner." in f".{host}"
+                or host.startswith("skyscanner.")):
+            return (f"--url must be a skyscanner search URL (got host {host or '?'!r}); "
+                    "this tool only reads skyscanner searches.")
+        return None
+    for flag, value in (("--origin", getattr(args, "origin", None)),
+                        ("--destination", getattr(args, "destination", None))):
+        if value is not None and not _PLACE_RE.match(value):
+            return f"{flag} must be a 3-letter IATA airport or city code (e.g. LHR, LON), got {value!r}"
+    dates = {}
+    for flag, attr in (("--depart-date", "depart_date"), ("--return-date", "return_date")):
+        value = getattr(args, attr, None)
+        if value is None:
+            continue
+        try:
+            dates[attr] = datetime.strptime(value, "%Y-%m-%d").date()
+        except ValueError:
+            return f"{flag} must be a real date as YYYY-MM-DD, got {value!r}"
+    if "return_date" in dates and "depart_date" in dates and dates["return_date"] < dates["depart_date"]:
+        return f"--return-date {args.return_date} is before --depart-date {args.depart_date}"
+    return None
+
+
+def past_date_warning(args) -> Optional[str]:
+    """A warning for a departure in the past: the site loads the page but
+    never searches it (2026-12-17: TESTING.md's own 2026-10-15 ended exit 5)."""
+    value = getattr(args, "depart_date", None)
+    if getattr(args, "url", None) or not value:
+        return None
+    try:
+        day = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    if day < datetime.now().date():
+        return (f"--depart-date {value} is in the past: skyscanner shows the page but does not "
+                "search it, so expect exit 5 (search_api_not_received). Use a future date.")
+    return None

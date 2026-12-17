@@ -1,0 +1,76 @@
+{
+  "status": "partial",
+  "stop_reason": "partial",
+  "engine": "batch:playwright",
+  "url": "routes.example.csv",
+  "pages_requested": 3,
+  "pages_completed": 1,
+  "failed_pages": [
+    2,
+    3
+  ],
+  "product_count": 460,
+  "price_confirmed_pct": null,
+  "started_at": 1797513631.602106,
+  "finished_at": 1797513745.294872,
+  "per_route": [
+    {
+      "route": "LHR-JFK 2027-03-15",
+      "exit_code": 0,
+      "via": "2captcha",
+      "rows": 440,
+      "attempts": [
+        {
+          "via": "local",
+          "exit_code": null,
+          "rows": 0,
+          "skipped": "unreachable"
+        },
+        {
+          "via": "2captcha",
+          "exit_code": 0,
+          "rows": 440
+        }
+      ]
+    },
+    {
+      "route": "LHR-BCN 2027-04-01 / 2027-04-08",
+      "exit_code": 6,
+      "via": "2captcha",
+      "rows": 10,
+      "attempts": [
+        {
+          "via": "local",
+          "exit_code": null,
+          "rows": 0,
+          "skipped": "unreachable"
+        },
+        {
+          "via": "2captcha",
+          "exit_code": 6,
+          "rows": 10
+        }
+      ]
+    },
+    {
+      "route": "LON-PAR 2027-03-20",
+      "exit_code": 6,
+      "via": "2captcha",
+      "rows": 10,
+      "attempts": [
+        {
+          "via": "local",
+          "exit_code": null,
+          "rows": 0,
+          "skipped": "unreachable"
+        },
+        {
+          "via": "2captcha",
+          "exit_code": 6,
+          "rows": 10
+        }
+      ]
+    }
+  ],
+  "routes_requested": 3
+}

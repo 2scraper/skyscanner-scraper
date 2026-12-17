@@ -23,7 +23,9 @@ from typing import Dict, List
 def _load_meta(run_path: str) -> dict:
     meta_path = Path(f"{run_path}.meta.json")
     if not meta_path.exists():
-        raise SystemExit(f"error: no sidecar found at {meta_path} — was this run produced by finish_run()?")
+        hint = (" sample_output.json is a schema example, not a run — diff two runs of your own."
+                if Path(run_path).name.startswith("sample_output") else "")
+        raise SystemExit(f"error: no sidecar found at {meta_path} — was this run produced by finish_run()?{hint}")
     return json.loads(meta_path.read_text(encoding="utf-8"))
 
 
@@ -111,7 +113,15 @@ def main() -> int:
     p.add_argument("--json", action="store_true", help="Print the diff as JSON instead of a summary")
     args = p.parse_args()
 
-    result = diff(args.old_run, args.new_run)
+    try:
+        result = diff(args.old_run, args.new_run)
+    except SystemExit as exc:
+        # A refusal or a missing sidecar is a usage error (2), not a crash
+        # (1) — and 1 is what --fail-on-change returns for a price change.
+        if isinstance(exc.code, str):
+            print(exc.code, file=sys.stderr)
+            return 2
+        raise
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -122,7 +132,8 @@ def main() -> int:
         print(f"  price changed:  {len(result['changed'])}")
         print(f"  source_changed: {len(result['source_changed'])} (ignored by --fail-on-change)")
         if result["capped_runs"]:
-            print(f"  note: {' and '.join(result['capped_runs'])} run was capped by --max-results — "
+            both = len(result["capped_runs"]) == 2
+            print(f"  note: {'both runs were' if both else result['capped_runs'][0] + ' run was'} capped by --max-results — "
                   f"'removed' may be outside that run's slice, not gone from the site")
 
     if args.fail_on_change and result["changed"]:

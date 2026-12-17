@@ -33,7 +33,7 @@ def fetch_fingerprint(
     try:
         return client.random_fingerprint(tags=tags, country=country)
     except TwoCaptchaError as exc:
-        log.warning("Fingerprint API request failed, continuing without one: %s", exc)
+        log.warning("Fingerprint API request failed: %s", exc)
         return None
 
 

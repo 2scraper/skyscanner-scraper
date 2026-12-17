@@ -69,7 +69,7 @@ import proxy_check
 import proxy_meter
 import flight_parser as fp
 from captcha_solver import detect_from_html, solve_when_blocked
-from output_writer import EXIT_BAD_USAGE, EXIT_CRASH, Product, finish_run, finish_without_fetch, sku_key as _sku_key
+from output_writer import EXIT_BAD_USAGE, EXIT_CRASH, EXIT_REMOTE_API_ERROR, Product, finish_run, finish_without_fetch, sku_key as _sku_key
 from proxy_pool import (Proxy, ProxyPool, ProxyParseError, browser_gone, is_proxy_dead_error, load_proxies,
                         log_browser_closed)
 from fingerprint_client import fetch_fingerprint, refuse_if_cdp, user_agent_from
@@ -507,7 +507,9 @@ def scrape_search(
     scroll_error = False
 
     proxy = proxy_pool.next() if proxy_pool else None
-    log.info("Using proxy %s", proxy.masked() if proxy else "(no local proxy pool — direct connection, or a --cdp-endpoint session providing its own exit)")
+    log.info("Exit: %s", f"proxy {proxy.masked()}" if proxy else
+             "the --cdp-endpoint session's own" if args.cdp_endpoint else
+             "this machine's own address (no proxy)")
     driver = _build_driver(headless=args.headless, proxy=proxy, cdp_endpoint=args.cdp_endpoint, user_agent=user_agent, stealth=args.stealth)
     # The meter reads Chrome's performance log, which _build_driver already
     # enables for the search-API capture; both read it through proxy_meter.
@@ -549,7 +551,7 @@ def scrape_search(
                 proxy_pool.report_failure(proxy, dead=True)
                 log.warning("Proxy %s is dead (%s) — not retrying the same exit.", proxy.masked(), message)
                 if stats is not None:
-                    stats.setdefault("dead_proxies", []).append(proxy.masked())
+                    stats.setdefault("dead_proxies", []).append(f"{proxy.host}:{proxy.port}")  # README: host and port only
                 break  # A dead proxy wants a different exit (run() rotates), not another try
             else:
                 log.warning("Navigation attempt %d/%d failed: %s", attempt + 1, args.retries + 1, message)
@@ -562,6 +564,21 @@ def scrape_search(
         log.error("Search page permanently failed to load: %s", last_error)
         return [], False, True, 0, False
 
+    if status == 407 and proxy is not None:
+        # The proxy, not the site: Chrome's --proxy-server carries no
+        # credentials, so a gateway that wants them answers 407 (2026-12-17:
+        # reported as "blocked" before, though the pre-check had passed
+        # with the credentials Chrome never gets).
+        _drain_search_api_responses(driver, capture, pending_requests)
+        driver.quit()
+        log.error(
+            "The proxy %s answered HTTP 407: Selenium's Chrome cannot send proxy credentials. "
+            "Allow this machine's IP at the proxy (IP whitelist) and drop the login, or use "
+            "playwright_scraper.py / puppeteer_scraper.py, which can.", proxy.masked(),
+        )
+        if stats is not None:
+            stats["proxy_auth_failed"] = True
+        return [], False, True, 0, False
     if status is not None and status >= 400:
         log.warning("Search page returned HTTP %d — treating as blocked, not empty.", status)
         blocked = True
@@ -782,6 +799,13 @@ def _scrape_via_scraper_api(
 def run(args: argparse.Namespace) -> int:
     started_at = time.time()
     search_stats: dict = {}
+    problem = fp.search_args_problem(args)
+    if problem:
+        print(f"Error: {problem}", file=sys.stderr)
+        return EXIT_BAD_USAGE
+    warning = fp.past_date_warning(args)
+    if warning:
+        log.warning(warning)
     start_url = _resolve_start_url(args)
     if not start_url:
         print("Error: provide --url, or --origin/--destination/--depart-date", file=sys.stderr)
@@ -844,6 +868,18 @@ def run(args: argparse.Namespace) -> int:
         print(f"Error: selenium is not installed ({_SELENIUM_IMPORT_ERROR}). "
               f"pip install -r requirements-selenium.txt", file=sys.stderr)
         return EXIT_CRASH
+    if (args.cdp_endpoint and _cdp_endpoint_has_credentials(args.cdp_endpoint)
+            and getattr(args, "_cdp_endpoint_source", None) in ("environment", ".env")):
+        # README/TESTING tell you to put the Scraping Browser endpoint in
+        # .env; that must not make Selenium unusable for a local run
+        # (2026-12-17: exit 2 naming a flag nobody typed). A typed flag
+        # is still refused below.
+        log.info(
+            "[i] SKYSCANNER_CDP_ENDPOINT (from %s) carries credentials, which Selenium cannot "
+            "use — set aside; this run uses a local Chrome. For the Scraping Browser API use "
+            "playwright_scraper.py or puppeteer_scraper.py.", args._cdp_endpoint_source,
+        )
+        args.cdp_endpoint = None
     if args.cdp_endpoint and _cdp_endpoint_has_credentials(args.cdp_endpoint):
         print(
             "Error: --cdp-endpoint carries credentials — Selenium/chromedriver's "
@@ -898,12 +934,19 @@ def run(args: argparse.Namespace) -> int:
         log.warning("Ignoring --stealth: a --cdp-endpoint browser already has its own identity.")
         args.stealth = False
     if args.fingerprint and not cdp_refused_fingerprint:
+        # The run stops rather than quietly scraping without the identity it
+        # was asked for (2026-12-17: a 403 from the Fingerprint API — no plan
+        # on the key — was followed by a plain run reported as "blocked").
         if client is None:
-            log.warning("--fingerprint requested but no --twocaptcha-key/TWOCAPTCHA_KEY set — continuing without one.")
-        else:
-            profile = fetch_fingerprint(client, tags=args.fp_tags, country=args.fp_country)
-            if profile:
-                user_agent = user_agent_from(profile)
+            print("Error: --fingerprint needs TWOCAPTCHA_KEY (or --twocaptcha-key).", file=sys.stderr)
+            return EXIT_BAD_USAGE
+        profile = fetch_fingerprint(client, tags=args.fp_tags, country=args.fp_country)
+        user_agent = user_agent_from(profile) if profile else None
+        if not user_agent:
+            log.error("--fingerprint: no fingerprint obtained (see the line above; HTTP 403 usually "
+                      "means the key has no Fingerprint API plan). Nothing was scraped; drop "
+                      "--fingerprint to run without one.")
+            return EXIT_REMOTE_API_ERROR
 
     try:
         if args.cdp_endpoint:
@@ -975,7 +1018,8 @@ def run(args: argparse.Namespace) -> int:
         started_at=started_at, price_confirmed_pct=price_confirmed_pct,
         extra_meta=proxy_meter.finish(args, search_stats) or None,
         incomplete=bool(search_stats.get("search_incomplete")),
-        stop_reason=("search_incomplete" if search_stats.get("search_incomplete")
+        stop_reason=("proxy_auth_failed" if search_stats.get("proxy_auth_failed")
+                     else "search_incomplete" if search_stats.get("search_incomplete")
                      else "max_results" if search_stats.get("capped_by_max_results") else None),
     )
 
