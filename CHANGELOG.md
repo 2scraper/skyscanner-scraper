@@ -9,6 +9,8 @@ rather than being a silent violation of that.
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-23
+
 From a test against skyscanner.net on 2026-12-23 (at `3f4ab07`).
 
 **Behaviour changes.**

@@ -179,8 +179,10 @@ flag that says otherwise is ignored with a warning. Rows name their site in
 
 Access is the same as for skyscanner.com: PerimeterX refuses a plain
 browser. Measured 2026-12-23 over the Scraping Browser API with a GB exit:
-6 of 11 skyscanner.net runs returned flights, each `partial` (4 to 10 rows),
-5 were refused; two skyscanner.com runs the same day were both `complete`.
+16 searches on skyscanner.net, 10 returned flights: one `complete` (30 of 432
+taken) and nine `partial` (4 to 10 rows); 6 were refused. On skyscanner.com
+the same day 4 of 4 returned flights, two of them `complete`. Most runs had
+`--cdp-block-retries` on; a refused first session often passed on a retry.
 Other country sites have not been measured.
 
 ### Docker

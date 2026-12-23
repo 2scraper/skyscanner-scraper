@@ -30,3 +30,11 @@ Browser API with a **GB** profile, no person involved:
 
 The real XHR body the parser was built against is in
 `fixtures/web_unified_search_lhr_jfk_trimmed.json` (trimmed to 3 of 373).
+
+Runs on 2026-12-23 against skyscanner.net (v1.3.0), Playwright over the
+2Captcha Scraping Browser API with a GB exit; run metadata, unedited:
+
+| File | What |
+|---|---|
+| `2026-12-23_lhr-jfk_skyscanner-net_scraping-browser-gb_complete.meta.json` | `--url`, 2 adults, GBP: `complete`, 30 of 432 |
+| `2026-12-23_lhr-jfk_skyscanner-net_docker-scraping-browser-gb_partial.meta.json` | `--market net` from the Docker image: `partial`, 10 |
