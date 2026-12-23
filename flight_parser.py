@@ -28,10 +28,10 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -41,6 +41,9 @@ log = logging.getLogger("flight_parser")
 
 BASE_URL = "https://www.skyscanner.com"
 SOURCE = "skyscanner.com"
+# --market: the sites this tool has been run against (2026-12-23 for .net).
+# Another country's site still works through --url.
+MARKETS = {"com": BASE_URL, "net": "https://www.skyscanner.net"}
 
 STOPS_VALUES = ("any", "direct", "1stop")
 SORT_VALUES = ("best", "cheapest", "fastest")
@@ -104,8 +107,9 @@ def search_url(
     cabin_class: str = "economy",
     stops: str = "any",
     sort: str = "best",
+    market: str = "com",
 ) -> str:
-    """Builds a skyscanner.com flight-search URL.
+    """Builds a flight-search URL on the chosen market's site.
 
     # TODO: verify live — path shape `/transport/flights/{o}/{d}/{date}[/{date}]/`
     and query params (`adults`, `currency`, `cabinclass`, `stops`, `sort`)
@@ -124,7 +128,7 @@ def search_url(
         query["stops"] = stops
     if sort and sort != "best":
         query["sort"] = sort
-    return f"{BASE_URL}{path}?{urlencode(query)}"
+    return f"{MARKETS[market]}{path}?{urlencode(query)}"
 
 
 def is_search_url(url: str) -> bool:
@@ -668,20 +672,115 @@ def safe_parse_search_results(html: str, **kwargs) -> SearchResult:
 # --------------------------------------------------------------------------- #
 _PLACE_RE = re.compile(r"^[A-Za-z]{3}$")
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# skyscanner.<country suffix> with any subdomain: .com, .net, .de, .co.uk,
+# .com.au. Not skyscanner.evil.com (accepted until 2026-12-23).
+_SITE_RE = re.compile(r"^(?:[a-z0-9-]+\.)*(skyscanner\.(?:com|net|[a-z]{2}|(?:com|co)\.[a-z]{2}))$")
+# /transport/flights/lhr/jfk/270315[/270322]/ — the second segment is
+# translated on some country sites. City codes in URLs can have 4 letters.
+_SEARCH_PATH_RE = re.compile(
+    r"^/transport/[^/]+/([A-Za-z]{3,4})/([A-Za-z]{3,4})/(\d{6})(?:/(\d{6}))?(?:/|$)")
+
+
+def site_of(url: str) -> Optional[str]:
+    """'https://www.skyscanner.net/...' -> 'skyscanner.net'; None if the host
+    is not a skyscanner site."""
+    m = _SITE_RE.match((urlparse(url).hostname or "").lower())
+    return m.group(1) if m else None
+
+
+def parse_search_url(url: str) -> dict:
+    """The search a URL asks for, under the engines' argument names. What the
+    URL leaves out is the site's default, not the CLI flag's value. Raises
+    ValueError when it is not a search for given days."""
+    parts = urlparse(url)
+    m = _SEARCH_PATH_RE.match(parts.path)
+    if not m:
+        raise ValueError("--url must be a flight search for given days, e.g. "
+                         "https://www.skyscanner.net/transport/flights/lhr/jfk/270315/")
+    days = []
+    for raw in m.group(3, 4):
+        try:
+            days.append(datetime.strptime(raw, "%y%m%d").strftime("%Y-%m-%d") if raw else None)
+        except ValueError:
+            raise ValueError(f"--url has {raw!r} where a YYMMDD date belongs") from None
+    if days[1] and days[1] < days[0]:
+        raise ValueError(f"--url returns ({days[1]}) before it departs ({days[0]})")
+    query = {k.lower(): v[-1] for k, v in parse_qs(parts.query).items()}
+    adults = query.get("adultsv2") or query.get("adults") or "1"
+    if not adults.isdigit() or int(adults) < 1:
+        raise ValueError(f"--url has adults={adults!r}, expected a number from 1")
+    found = {
+        "origin": m.group(1).upper(), "destination": m.group(2).upper(),
+        "depart_date": days[0], "return_date": days[1], "adults": int(adults),
+        "cabin_class": query.get("cabinclass", "economy").lower(),
+        "stops": query.get("stops", "any").lower(),
+        "sort": (query.get("sortby") or query.get("sort") or "best").lower(),
+    }
+    if query.get("currency"):
+        found["currency"] = query["currency"].upper()
+    return found
+
+
+_FLAG_DEFAULTS = {"adults": 1, "cabin_class": "economy", "stops": "any", "sort": "best", "currency": "USD"}
+
+
+def adopt_url_search(args) -> List[str]:
+    """Make args describe the search in --url, so the rows record what was
+    really searched (until 2026-12-23 they had no route or dates and the
+    flags' default adults/cabin). Returns the flags the URL overrode. Call
+    after search_args_problem(). A local test page may have any path."""
+    if not getattr(args, "url", None):
+        return []
+    try:
+        found = parse_search_url(args.url)
+    except ValueError:
+        return []
+    overridden = []
+    for name, value in found.items():
+        typed = getattr(args, name, None)
+        if typed not in (None, _FLAG_DEFAULTS.get(name)) and str(typed).upper() != str(value).upper():
+            overridden.append("--" + name.replace("_", "-"))
+        setattr(args, name, value)
+    site = site_of(args.url)
+    if getattr(args, "market", "com") != "com" and site != f"skyscanner.{args.market}":
+        overridden.append("--market")
+    return overridden
+
+
+def in_market(products: List[Product], url: str) -> List[Product]:
+    """Label rows with the site they were searched on. The same flight has its
+    own price on each site, so rows from another site than .com get their own
+    sku (.com skus are unchanged) and booking links on that site."""
+    site = site_of(url)
+    if site in (None, SOURCE):
+        return products
+    host = f"https://{urlparse(url).hostname}"
+    suffix = "-" + site.split(".", 1)[1]
+    return [replace(
+        p, source=site, sku=p.sku + suffix,
+        product_url=host + p.product_url[len(BASE_URL):]
+        if (p.product_url or "").startswith(BASE_URL + "/") else p.product_url,
+    ) for p in products]
 
 
 def search_args_problem(args) -> Optional[str]:
     """A usage error to print (exit 2), or None. Accepts what the engines'
     argparse Namespace carries: url, origin, destination, depart_date,
     return_date."""
-    from urllib.parse import urlparse
     url = getattr(args, "url", None)
     if url:
-        host = (urlparse(url).hostname or "").lower()
-        if not (host in _LOCAL_HOSTS or host == "skyscanner.com" or ".skyscanner." in f".{host}"
-                or host.startswith("skyscanner.")):
-            return (f"--url must be a skyscanner search URL (got host {host or '?'!r}); "
+        parts = urlparse(url)
+        if parts.scheme not in ("http", "https"):
+            return f"--url must start with https://, got {url!r}"
+        if (parts.hostname or "").lower() in _LOCAL_HOSTS:
+            return None
+        if site_of(url) is None:
+            return (f"--url must be a skyscanner search URL (got host {parts.hostname or '?'!r}); "
                     "this tool only reads skyscanner searches.")
+        try:
+            parse_search_url(url)
+        except ValueError as exc:
+            return str(exc)
         return None
     for flag, value in (("--origin", getattr(args, "origin", None)),
                         ("--destination", getattr(args, "destination", None))):
@@ -705,13 +804,13 @@ def past_date_warning(args) -> Optional[str]:
     """A warning for a departure in the past: the site loads the page but
     never searches it (2026-12-17: TESTING.md's own 2026-10-15 ended exit 5)."""
     value = getattr(args, "depart_date", None)
-    if getattr(args, "url", None) or not value:
+    if not value:
         return None
     try:
         day = datetime.strptime(value, "%Y-%m-%d").date()
     except ValueError:
         return None
     if day < datetime.now().date():
-        return (f"--depart-date {value} is in the past: skyscanner shows the page but does not "
+        return (f"The departure date {value} is in the past: skyscanner shows the page but does not "
                 "search it, so expect exit 5 (search_api_not_received). Use a future date.")
     return None

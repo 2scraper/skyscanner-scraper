@@ -49,7 +49,7 @@ def _index_by_sku(rows: List[dict]) -> Dict[str, dict]:
     return out
 
 
-_SEARCH_FIELDS = ("origin", "destination", "depart_date", "return_date", "adults", "cabin_class", "sort")
+_SEARCH_FIELDS = ("source", "origin", "destination", "depart_date", "return_date", "adults", "cabin_class", "sort")
 
 
 def diff(old_path: str, new_path: str) -> dict:
@@ -74,6 +74,14 @@ def diff(old_path: str, new_path: str) -> dict:
             raise SystemExit(
                 f"error: refusing to diff — the runs differ in {field!r} "
                 f"({sorted(old_vals)} vs {sorted(new_vals)}); they are not the same search."
+            )
+        # Files written before 2026-12-23 by a --url run: no route recorded,
+        # so any two of them would look like the same search.
+        if field in ("origin", "destination", "depart_date") and not all(
+                r.get(field) for r in [*old_rows.values(), *new_rows.values()]):
+            raise SystemExit(
+                f"error: refusing to diff — {field!r} is not recorded in these runs, so they cannot "
+                "be shown to be the same search. Scrape again with the current version."
             )
 
     added = sorted(new_skus - old_skus)

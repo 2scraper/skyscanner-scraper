@@ -1,0 +1,21 @@
+{
+  "status": "complete",
+  "stop_reason": "max_results",
+  "engine": "playwright",
+  "url": "https://www.skyscanner.net/transport/flights/lhr/jfk/270315/?adults=2&currency=GBP",
+  "pages_requested": 20,
+  "pages_completed": 1,
+  "failed_pages": [],
+  "product_count": 30,
+  "price_confirmed_pct": 1.0,
+  "started_at": 1798036981.425772,
+  "finished_at": 1798037025.906647,
+  "csv_cells_escaped": 0,
+  "results_source": "search_api",
+  "search_api_responses": 1,
+  "search_api_answered": 1,
+  "search_api_status": "complete",
+  "itineraries_available": 432,
+  "capped_by_max_results": true,
+  "search_incomplete": false
+}
