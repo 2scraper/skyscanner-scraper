@@ -399,8 +399,8 @@ def finish_run(
     # search page's HTML carries no flights; the XHR is where a search,
     # empty or not, gives its answer. No answer at all means it never
     # arrived (seen 2026-11-05: the page still said "Searching for flights"),
-    # which is content not obtained, not an empty route. Absent key (the
-    # Scraper API path, which cannot see the XHR) → unchanged behaviour.
+    # which is content not obtained, not an empty route. The Scraper API
+    # path cannot see the XHR and always reports 0. Absent key → not checked.
     search_unanswered = bool(extra_meta) and extra_meta.get("search_api_answered") == 0
     # `incomplete`: the site itself had not finished serving (e.g. a search
     # API still reporting "incomplete") when the run stopped.

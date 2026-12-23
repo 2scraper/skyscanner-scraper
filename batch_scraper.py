@@ -53,6 +53,7 @@ from typing import Callable, Dict, List, Optional
 import env_config
 import playwright_scraper
 import proxy_meter
+from flight_parser import MARKETS
 from output_writer import (
     EXIT_BAD_USAGE, EXIT_BLOCKED, EXIT_CRASH, EXIT_OK, EXIT_PARTIAL,
     EXIT_REMOTE_API_ERROR, EXIT_ZERO_PRODUCTS, Product, finish_run, merge_pages,
@@ -61,7 +62,7 @@ from output_writer import (
 log = logging.getLogger("batch_scraper")
 
 REQUIRED_COLUMNS = ("origin", "destination", "depart_date")
-OPTIONAL_COLUMNS = ("return_date", "adults", "cabin_class", "stops", "sort", "currency")
+OPTIONAL_COLUMNS = ("return_date", "adults", "cabin_class", "stops", "sort", "currency", "market")
 # Outcomes worth a second attempt through 2Captcha. EXIT_ZERO_PRODUCTS is
 # deliberately absent: a genuinely empty search stays empty.
 FALLBACK_ON = (EXIT_BLOCKED, EXIT_REMOTE_API_ERROR, EXIT_CRASH)
@@ -92,6 +93,9 @@ def load_routes(path: str) -> List[Dict[str, str]]:
         empty = [c for c in REQUIRED_COLUMNS if not route.get(c)]
         if empty:
             raise ValueError(f"{path}: data row {n}: empty {', '.join(empty)}")
+        if route.get("market") and route["market"] not in MARKETS:
+            raise ValueError(f"{path}: data row {n}: market must be one of {', '.join(sorted(MARKETS))}, "
+                             f"got {route['market']!r}")
         routes.append({k: v for k, v in route.items() if v})
     if not routes:
         raise ValueError(f"{path}: no routes")
@@ -100,7 +104,8 @@ def load_routes(path: str) -> List[Dict[str, str]]:
 
 def route_label(route: Dict[str, str]) -> str:
     label = f"{route['origin']}-{route['destination']} {route['depart_date']}"
-    return label + (f" / {route['return_date']}" if route.get("return_date") else "")
+    label += f" / {route['return_date']}" if route.get("return_date") else ""
+    return label + (f" [{route['market']}]" if route.get("market", "com") != "com" else "")
 
 
 def engine_argv(route: Dict[str, str], *, out: str, max_results: int) -> List[str]:
@@ -284,6 +289,8 @@ def batch_outcome(outcomes: List[RouteOutcome], have_rows: bool) -> dict:
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--routes-file", required=True, help="CSV of searches (see module docstring)")
+    p.add_argument("--market", choices=sorted(MARKETS), default="com",
+                   help="Skyscanner site for routes whose `market` column is empty or missing (default: com)")
     p.add_argument("--out", default="skyscanner_batch.json", help="Merged output for all routes")
     p.add_argument("--format", choices=("json", "csv"), default="json")
     p.add_argument("--max-results", type=int, default=5000, help="Per-route cap (a round trip can exceed 1000 itineraries)")
@@ -311,7 +318,7 @@ def main(argv: Optional[List[str]] = None) -> int:
               file=sys.stderr)
         return EXIT_BAD_USAGE
     try:
-        routes = load_routes(args.routes_file)
+        routes = [{"market": args.market, **r} for r in load_routes(args.routes_file)]
     except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return EXIT_BAD_USAGE

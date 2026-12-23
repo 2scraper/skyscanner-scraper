@@ -18,7 +18,9 @@ Run directly: `python3 smoke_test.py`
 """
 from __future__ import annotations
 
+import asyncio
 import csv
+import dataclasses
 import json
 import importlib.util
 import os
@@ -26,6 +28,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import captcha_solver
 import diff_runs
@@ -466,6 +469,7 @@ def _mk_product(sku, price=100.0, **kw):
         sku=sku, source="skyscanner.com", category="flights", title=f"Itinerary {sku}", brand="Example Air",
         price=price, currency="USD", price_source="dom",
         product_url=f"https://www.skyscanner.com/{sku}", image_url=None, scraped_at="2026-09-15T00:00:00Z",
+        origin="LHR", destination="JFK", depart_date="2027-03-15",
     )
     base.update(kw)
     return output_writer.Product(**base)
@@ -684,16 +688,17 @@ def _():
 
 @check("diff_runs separates a real price change from a price_source change")
 def _():
+    route = {"origin": "LHR", "destination": "JFK", "depart_date": "2027-03-15"}
     with tempfile.TemporaryDirectory() as d:
         old = Path(d) / "old.json"
         new = Path(d) / "new.json"
         old.write_text(json.dumps([
-            {"sku": "a", "price": 100, "price_source": "dom", "title": "t"},
-            {"sku": "b", "price": 200, "price_source": "dom", "title": "t"},
+            {"sku": "a", "price": 100, "price_source": "dom", "title": "t", **route},
+            {"sku": "b", "price": 200, "price_source": "dom", "title": "t", **route},
         ]), encoding="utf-8")
         new.write_text(json.dumps([
-            {"sku": "a", "price": 150, "price_source": "dom", "title": "t"},              # real change, same source
-            {"sku": "b", "price": 205, "price_source": "embedded_json", "title": "t"},    # price AND source both differ
+            {"sku": "a", "price": 150, "price_source": "dom", "title": "t", **route},              # real change, same source
+            {"sku": "b", "price": 205, "price_source": "embedded_json", "title": "t", **route},    # price AND source both differ
         ]), encoding="utf-8")
         (Path(d) / "old.json.meta.json").write_text(json.dumps({"status": "complete"}), encoding="utf-8")
         (Path(d) / "new.json.meta.json").write_text(json.dumps({"status": "complete"}), encoding="utf-8")
@@ -3345,7 +3350,8 @@ def _():
     assert "3-letter" in fp.search_args_problem(ns(origin="LH"))
     assert "skyscanner" in fp.search_args_problem(ns(url="https://example.com/x"))
     for ok in ("https://www.skyscanner.com/transport/flights/lhr/jfk/270315/",
-               "https://www.skyscanner.net/x", "https://www.skyscanner.co.uk/x", "http://127.0.0.1:8000/x"):
+               "https://www.skyscanner.net/transport/flights/lhr/jfk/270315/",
+               "https://www.skyscanner.co.uk/transport/flights/lond/nyca/270315/270322/?adultsv2=2", "http://127.0.0.1:8000/x"):
         assert fp.search_args_problem(ns(url=ok)) is None, ok
     assert "in the past" in fp.past_date_warning(ns(depart_date="2020-01-01"))
     assert fp.past_date_warning(ns()) is None
@@ -3422,6 +3428,132 @@ def _():
                                         fmt="json", engine="batch", url="r", allow_empty=False,
                                         started_at=0.0, **kw)
     assert code == 6, code
+
+_NET_URL = "https://www.skyscanner.net/transport/flights/lhr/jfk/270315/?adults=2&cabinclass=business&currency=GBP"
+
+
+@check("2026-12-23: --url accepts skyscanner sites and day searches only")
+def _():
+    import argparse as _ap
+    bad = lambda u: fp.search_args_problem(_ap.Namespace(url=u))
+    tail = "/transport/flights/lhr/jfk/270315/"
+    for host in ("skyscanner.net", "www.skyscanner.net", "ru.skyscanner.com", "www.skyscanner.com.au", "www.skyscanner.de"):
+        assert bad("https://" + host + tail) is None, host
+    for host in ("skyscanner.evil.com", "www.skyscanner.evil.com", "notskyscanner.net", "skyscanner.net.evil.com",
+                 "evil.com"):
+        assert "got host" in bad("https://" + host + tail), host
+    assert "https://" in bad("www.skyscanner.net" + tail)
+    for path in ("/", "/transport/flights/lhr/jfk/", "/transport/flights/lhr/jfk/271345/",
+                 "/transport/flights/lhr/jfk/270322/270315/", tail + "?adults=x"):
+        assert bad("https://www.skyscanner.net" + path), path
+
+
+@check("2026-12-23: a --url run records the URL's own search in every engine, and says which flags it ignored")
+def _():
+    for name in ("playwright_scraper", "puppeteer_scraper", "selenium_scraper"):
+        mod = importlib.import_module(name)
+        args = mod.build_arg_parser().parse_args(["--url", _NET_URL, "--adults", "3", "--origin", "LHR"])
+        assert fp.adopt_url_search(args) == ["--adults"], name
+        assert (args.origin, args.destination, args.depart_date, args.return_date, args.adults, args.cabin_class,
+                args.currency) == ("LHR", "JFK", "2027-03-15", None, 2, "business", "GBP"), (name, args)
+        src = (ROOT / f"{name}.py").read_text(encoding="utf-8")
+        assert src.count("fp.in_market(merged, start_url)") == 2 and "fp.adopt_url_search(args)" in src, name
+        args = mod.build_arg_parser().parse_args(["--origin", "LHR", "--destination", "JFK", "--depart-date",
+                                                  "2027-03-15", "--market", "net"])
+        assert mod._resolve_start_url(args).startswith("https://www.skyscanner.net/transport/flights/LHR/JFK/270315/")
+        args.market = "com"
+        assert mod._resolve_start_url(args).startswith("https://www.skyscanner.com/"), name
+
+
+def _fixture_rows(url):
+    data = json.loads((ROOT / "fixtures" / "web_unified_search_lhr_jfk_trimmed.json").read_text(encoding="utf-8"))
+    s = fp.parse_search_url(url)
+    rows = fp.parse_search_json(data, origin=s["origin"], destination=s["destination"], depart_date=s["depart_date"],
+                                cabin_class=s["cabin_class"], adults=s["adults"]).products
+    assert rows
+    return fp.in_market(rows, url)
+
+
+@check("2026-12-23: .net rows carry their own source, sku and links; .com rows are unchanged")
+def _():
+    net = _fixture_rows("https://www.skyscanner.net/transport/flights/lhr/jfk/270315/")
+    com = _fixture_rows("https://www.skyscanner.com/transport/flights/lhr/jfk/270315/")
+    for n, c in zip(net, com):
+        assert (n.source, c.source) == ("skyscanner.net", "skyscanner.com")
+        assert n.sku == c.sku + "-net" and n.price == c.price
+        assert n.product_url.startswith("https://www.skyscanner.net/transport_deeplink/"), n.product_url
+        assert c.product_url.startswith("https://www.skyscanner.com/transport_deeplink/"), c.product_url
+
+
+@check("2026-12-23: diff_runs refuses two sites, two --url routes, and old files with no route recorded")
+def _():
+    import diff_runs
+    com = _fixture_rows("https://www.skyscanner.com/transport/flights/lhr/jfk/270315/")
+    net = _fixture_rows("https://www.skyscanner.net/transport/flights/lhr/jfk/270315/")
+    bcn = _fixture_rows("https://www.skyscanner.net/transport/flights/lhr/bcn/270315/")
+    old = [dataclasses.replace(r, origin=None, destination=None, depart_date=None) for r in com]
+    with tempfile.TemporaryDirectory() as td:
+        paths = []
+        for i, rows in enumerate((com, net, bcn, old)):
+            paths.append(os.path.join(td, f"{i}.json"))
+            output_writer.finish_run(products=rows, out_path=paths[-1], fmt="json", engine="t", url="u",
+                                     pages_requested=1, pages_completed=1, failed_pages=None, blocked=False,
+                                     remote_api_error=False, allow_empty=False, started_at=0.0)
+        assert diff_runs.diff(paths[1], paths[1])["added"] == []
+        paths.append(os.path.join(td, "old.csv"))
+        output_writer.finish_run(products=old, out_path=paths[-1], fmt="csv", engine="t", url="u",
+                                 pages_requested=1, pages_completed=1, failed_pages=None, blocked=False,
+                                 remote_api_error=False, allow_empty=False, started_at=0.0)
+        for a, b, word in ((0, 1, "source"), (1, 2, "destination"), (3, 3, "not recorded"), (4, 4, "not recorded")):
+            try:
+                diff_runs.diff(paths[a], paths[b])
+            except SystemExit as exc:
+                assert word in str(exc), exc
+            else:
+                raise AssertionError((a, b))
+
+
+@check("2026-12-23: --scraper-api with no flights on the page is exit 5 (search_api_not_received), not 'no flights'")
+def _():
+    from types import SimpleNamespace
+    page = "<html><title>Cheap flights</title><div id='root'>" + "x" * 6000 + "</div></html>"
+    for name in ("playwright_scraper", "puppeteer_scraper", "selenium_scraper"):
+        mod = importlib.import_module(name)
+        driver = {"playwright_scraper": "playwright", "puppeteer_scraper": "pyppeteer",
+                  "selenium_scraper": "selenium"}[name]
+        if importlib.util.find_spec(driver) is None:
+            continue
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "o.json")
+            args = mod.build_arg_parser().parse_args(["--url", _NET_URL, "--scraper-api", "--twocaptcha-key", "k",
+                                                      "--out", out, "--allow-empty"])
+            with mock.patch.object(mod.TwoCaptchaClient, "scrape_url",
+                                   return_value=SimpleNamespace(body=page, target_status=200)):
+                code = mod.run(args)
+                code = asyncio.run(code) if asyncio.iscoroutine(code) else code
+            meta = json.loads(Path(out + ".meta.json").read_text(encoding="utf-8"))
+        assert code == 5 and meta["stop_reason"] == "search_api_not_received", (name, code, meta)
+
+
+@check("2026-12-23: batch routes take a market column, refuse an unknown one")
+def _():
+    import batch_scraper as bs
+    with tempfile.TemporaryDirectory() as td:
+        f = os.path.join(td, "r.csv")
+        Path(f).write_text("origin,destination,depart_date,market\nLHR,JFK,2027-03-15,net\nLHR,JFK,2027-03-15,\n")
+        routes = bs.load_routes(f)
+        assert routes[0]["market"] == "net" and "market" not in routes[1]
+        argv = bs.engine_argv(routes[0], out="o.json", max_results=5)
+        assert argv[argv.index("--market") + 1] == "net"
+        assert bs.route_label(routes[0]) != bs.route_label(routes[1])
+        Path(f).write_text("origin,destination,depart_date,market\nLHR,JFK,2027-03-15,xx\n")
+        try:
+            bs.load_routes(f)
+        except ValueError as exc:
+            assert "market" in str(exc)
+        else:
+            raise AssertionError("unknown market accepted")
+
 
 if __name__ == "__main__":
     sys.exit(run())

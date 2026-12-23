@@ -94,11 +94,11 @@ your own local Chrome plus a person clearing the challenge once worked on
 | | |
 |---|---|
 | Runtime | Python 3.9+ (CI runs 3.9 and 3.12); Playwright is the primary engine, Selenium or pyppeteer as alternatives, one per virtualenv |
-| Coverage | skyscanner.com flight searches by origin, destination and dates, one-way or round trip: one row per itinerary with price, airline, times, duration and stops, read from the site's own search XHR. See [Output contract](#output-contract) |
+| Coverage | skyscanner.com and skyscanner.net (`--market`) flight searches by origin, destination and dates, one-way or round trip: one row per itinerary with price, airline, times, duration and stops, read from the site's own search XHR. See [Output contract](#output-contract) |
 | Required for the documented scenario | **The 2Captcha Scraping Browser API with a GB exit** (`SKYSCANNER_CDP_ENDPOINT`, created with `browser_profiles.py`), measured 2026-12-17: 5 of 11 runs got itineraries, usually the first 10 (`partial`), once the whole search. With no 2Captcha account: your own local Chrome with the challenge cleared once by hand (`--wait-for-human`), last measured 2026-09-29 |
 | Optional: 2Captcha Scraping Browser API | `--cdp-endpoint`. 2026-12-17: GB profiles got results (see above), US profiles 0/7 (search API HTTP 403 or the challenge page). Before that, every run from 2026-09-20 to 2026-12-14 (US exits) was challenged or refused |
 | Optional: residential proxies | `--proxy` / `SKYSCANNER_PROXY`. A 2Captcha residential exit was served a challenge page on every weekly canary from 2026-10-16 to 2026-12-07 |
-| Optional: Scraper API | `--scraper-api` gets HTML only, which carries no flights (2026-09) |
+| Optional: Scraper API | `--scraper-api` gets HTML only, which carries no flights (2026-09, 2026-12-23): exit 5 |
 | Optional: captcha solving, fingerprint | This repository does not implement a solve for the challenge this site serves, so no solve is bought. `--fingerprint` was challenged too (2026-09) |
 | Measured | 2026-12-17 at `10759fa`: every route above from a home address in Europe, plus Docker; earlier: 2026-12-13/14 (Scraping Browser, US), 2026-12-11 (free run), weekly canary; the hand-cleared runs are from 2026-09-29. See [Verification](#verification) |
 
@@ -135,8 +135,11 @@ python3 playwright_scraper.py --origin LHR --destination JFK \
   --depart-date 2027-03-15 --return-date 2027-03-22 \
   --adults 2 --currency EUR --cabin-class business --stops direct --sort cheapest
 
-# a full search URL directly (escape hatch — bypasses --origin/--destination/date-building)
-python3 playwright_scraper.py --url "https://www.skyscanner.com/transport/flights/lhr/jfk/270315/"
+# the same search on skyscanner.net (default: skyscanner.com)
+python3 playwright_scraper.py --market net --origin LHR --destination JFK --depart-date 2027-03-15 --currency GBP
+
+# a full search URL directly, from any Skyscanner country site
+python3 playwright_scraper.py --url "https://www.skyscanner.net/transport/flights/lhr/jfk/270315/?adults=2&currency=GBP"
 
 # with 2Captcha's Scraping Browser API (opt-in — see "Local-first" above):
 # once, get a GB profile's endpoint into .env (TWOCAPTCHA_KEY must be set there)
@@ -159,9 +162,26 @@ Every run ends with one line saying how it ended, e.g.
 `Result: exit 3 — status blocked, stop_reason blocked; nothing written …`.
 Input is checked first: a date that is not `YYYY-MM-DD`, a return before
 the departure, an origin/destination that is not a 3-letter code, or a
-`--url` that is not skyscanner exits `2`. A departure in the past only
-warns: the site shows the page but never searches it (exit 5,
+`--url` that is not a Skyscanner search for given days exits `2`. A
+departure in the past only warns: the site shows the page but never searches it (exit 5,
 `search_api_not_received`).
+
+### skyscanner.net and other country sites
+
+`--market net` searches skyscanner.net; in a batch, use `--market` or a
+`market` column per route. With `--url`, the URL decides the search: route,
+dates, adults, cabin, stops and sort are read from it into the rows, and a
+flag that says otherwise is ignored with a warning. Rows name their site in
+`source` (`skyscanner.net`), and their `sku` ends in the site's suffix
+(`-net`), because each site has its own price for the same flight;
+`diff_runs.py` does not compare two sites. skyscanner.com rows keep the
+`sku` they had.
+
+Access is the same as for skyscanner.com: PerimeterX refuses a plain
+browser. Measured 2026-12-23 over the Scraping Browser API with a GB exit:
+6 of 11 skyscanner.net runs returned flights, each `partial` (4 to 10 rows),
+5 were refused; two skyscanner.com runs the same day were both `complete`.
+Other country sites have not been measured.
 
 ### Docker
 
@@ -239,7 +259,7 @@ places they genuinely can't behave the same as Playwright.
 
 ### Flags
 
-`--url --origin --destination --depart-date --return-date --adults
+`--url --market --origin --destination --depart-date --return-date --adults
 --currency --cabin-class --stops --sort --max-results --max-scrolls
 --stall-rounds --scroll-delay --format --out --retries --retry-delay
 --proxy --proxy-file --proxy-shuffle --proxy-block-retries

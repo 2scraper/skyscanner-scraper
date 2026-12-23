@@ -129,7 +129,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="skyscanner.com flight search scraper — Playwright engine",
         epilog="Credentials belong in .env / SKYSCANNER_PROXY / TWOCAPTCHA_KEY — never on this command line.",
     )
-    p.add_argument("--url", default=None, help="Full skyscanner.com search URL (or set SKYSCANNER_URL) — overrides --origin/--destination/--depart-date/--return-date")
+    p.add_argument("--url", default=None, help="Full Skyscanner search URL, any country site (or set SKYSCANNER_URL) — overrides the route, date, --adults, --cabin-class, --stops, --sort and --market flags")
+    p.add_argument("--market", choices=sorted(fp.MARKETS), default="com",
+                   help="Which Skyscanner site to search: skyscanner.com or skyscanner.net (default: com)")
     p.add_argument("--origin", default=None, help="IATA airport code, e.g. LHR")
     p.add_argument("--destination", default=None, help="IATA airport code, e.g. JFK")
     p.add_argument("--depart-date", default=None, help="YYYY-MM-DD")
@@ -215,6 +217,7 @@ def _resolve_start_url(args: argparse.Namespace) -> Optional[str]:
             origin=args.origin, destination=args.destination, depart_date=args.depart_date,
             return_date=args.return_date, adults=args.adults, currency=args.currency,
             cabin_class=args.cabin_class, stops=args.stops, sort=args.sort,
+            market=args.market,
         )
     return None
 
@@ -750,11 +753,9 @@ def _scrape_via_scraper_api(
     )
     if parsed.source_used == "none" and not blocked:
         log.warning(
-            "No itineraries recognised in the Scraper API response — either this search genuinely "
-            "has no results, or the fetch landed on a page/locale this repo's parser doesn't "
-            "recognise (a clean skyscanner.com homepage fetch landed on a non-US locale in live "
-            "testing — the same caveat shein-scraper's own --scraper-api documents). Re-run with "
-            "--dump-html to inspect what actually came back."
+            "The Scraper API returned the search page without flights: the site loads them with a "
+            "separate request this mode does not see. Use --cdp-endpoint for flights; --dump-html "
+            "saves the page that came back."
         )
     return parsed.products, blocked, False, 0, False
 
@@ -770,6 +771,9 @@ async def run(args: argparse.Namespace) -> int:
     if problem:
         print(f"Error: {problem}", file=sys.stderr)
         return EXIT_BAD_USAGE
+    overridden = fp.adopt_url_search(args)
+    if overridden:
+        log.warning("--url decides the search; ignored: %s", ", ".join(overridden))
     warning = fp.past_date_warning(args)
     if warning:
         log.warning(warning)
@@ -830,12 +834,16 @@ async def run(args: argparse.Namespace) -> int:
                     block_attempt + 1, args.cdp_block_retries + 1,
                 )
                 await asyncio.sleep(args.retry_delay)
+        merged = fp.in_market(merged, start_url)
         price_confirmed_pct = (sum(1 for p in merged if p.price is not None) / len(merged)) if merged else None
         return finish_run(
             products=merged, out_path=args.out, fmt=args.format, engine=ENGINE_NAME, url=start_url,
             pages_requested=1, pages_completed=0 if remote_api_error else 1, failed_pages=None,
             blocked=blocked, remote_api_error=remote_api_error, allow_empty=args.allow_empty,
             started_at=started_at, price_confirmed_pct=price_confirmed_pct,
+            # Flights arrive by an XHR this mode cannot see, so a page
+            # without them is content not obtained (exit 5), not "no flights".
+            extra_meta={"search_api_answered": 0},
         )
 
     try:
@@ -977,6 +985,7 @@ async def run(args: argparse.Namespace) -> int:
         log.exception("Unhandled error — this is a crash, not a normal blocked/empty run")
         return EXIT_CRASH
 
+    merged = fp.in_market(merged, start_url)
     price_confirmed_pct = (sum(1 for p in merged if p.price is not None) / len(merged)) if merged else None
 
     # `rounds` is the scroll loop's 0-indexed round_num at break time, but by

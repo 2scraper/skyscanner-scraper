@@ -9,6 +9,24 @@ rather than being a silent violation of that.
 
 ## [Unreleased]
 
+From a test against skyscanner.net on 2026-12-23 (at `3f4ab07`).
+
+**Behaviour changes.**
+- `--url`: the rows record the search in the URL. They had no route or dates
+  and the flags' default adults and cabin, so `diff_runs.py` took two
+  different routes for one search. The `sku` of a `--url` row changes.
+- `--url` must be a Skyscanner site and a search for given days, otherwise
+  exit 2. `skyscanner.evil.com` and the home page were accepted.
+- `--scraper-api` with no flights on the page exits 5
+  (`search_api_not_received`) instead of 4: that mode cannot see the flights.
+- Rows from another site than skyscanner.com name it in `source`, and their
+  `sku` ends in its suffix (`-net`). skyscanner.com rows are unchanged.
+- `diff_runs.py` refuses two different sites, and files with no route recorded.
+
+### Added
+- `--market com|net` in the three engines and `batch_scraper.py`, plus a
+  `market` column in the routes file.
+
 ## [1.2.0] — 2026-12-17
 
 From a README-literal test on 2026-12-17 (at `10759fa`).
